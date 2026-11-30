@@ -29,9 +29,15 @@ const usd = (n: number) => `$${n.toFixed(2)}`
 const today = () => format(new Date(), 'yyyy-MM-dd')
 
 interface Fresh { store: string; date: string; bought: string; price: string; newName: string; newUnit: string }
-interface PartRow { key: string; productId: string; qty: string; fresh?: Fresh }
+interface PartRow { key: string; productId: string; qty: string; jobKey: string; fresh?: Fresh }
 interface Bill { receiptId: string; label: string; image: string | null }
 interface Upload { key: string; file: File }
+/** One service done on this visit. A visit can have several, sharing date, odometer, shop and receipts. */
+interface Job { key: string; logId?: string; catId: string; customName: string; charged: string; shopEquivalent: string }
+
+const newJob = (catId = ''): Job => ({ key: newId(), catId, customName: '', charged: '', shopEquivalent: '' })
+// Parts bought together (same store, same day) are one receipt, however many there are.
+const freshReceiptKey = (f: Fresh, date: string) => `rcpt:${f.store.trim().toLowerCase()}|${f.date || date}`
 
 export default function ServiceForm({ logId, productId, categoryId, onClose, onSaved }: {
   logId?: string
@@ -48,17 +54,17 @@ export default function ServiceForm({ logId, productId, categoryId, onClose, onS
 
   const [date, setDate] = useState(today())
   const [odo, setOdo] = useState('')
-  const [catId, setCatId] = useState(categoryId ?? '')
-  const [customName, setCustomName] = useState('')
+  const [jobs, setJobs] = useState<Job[]>(() => [newJob(categoryId)])
+  const [removedLogs, setRemovedLogs] = useState<string[]>([])
   const [who, setWho] = useState<'owner' | 'shop'>('owner')
-  const [charged, setCharged] = useState('')
   const [shopName, setShopName] = useState('')
-  const [shopEquivalent, setShopEquivalent] = useState('')
   const [notes, setNotes] = useState('')
   const [parts, setParts] = useState<PartRow[]>([])
   const [bills, setBills] = useState<Bill[]>([])
+  const [linked, setLinked] = useState<Set<string>>(new Set())
   const [removedBills, setRemovedBills] = useState<string[]>([])
   const [uploads, setUploads] = useState<Upload[]>([])
+  const [photoForParts, setPhotoForParts] = useState(true)
   // A photo goes through the crop step first; a PDF is attached as it is.
   const [toCrop, setToCrop] = useState<File | null>(null)
   const attach = (f: File) => setUploads(us => [...us, { key: newId(), file: f }])
@@ -70,52 +76,75 @@ export default function ServiceForm({ logId, productId, categoryId, onClose, onS
   const [error, setError] = useState<string | null>(null)
   const [confirmDelete, setConfirmDelete] = useState(false)
   const fileRef = useRef<HTMLInputElement>(null)
-  // The record's id is fixed for this form session, so a retried save rewrites the same rows.
-  const [recordId] = useState(() => logId ?? newId())
+  // Ids are fixed for this form session, so a retried save rewrites the same rows.
   const ids = useRef<{ keys: Record<string, string> }>({ keys: {} })
   const key = (k: string) => (ids.current.keys[k] ??= newId())
+  const logIdOf = (j: Job) => j.logId ?? key(`log:${j.key}`)
   const odoPoints = useOdometerPoints(vehicle?.id)
 
-  // ── Load what the form needs; when editing, the service as it was saved ──
+  // ── Load what the form needs; when editing, the visit as it was saved ──
   useEffect(() => {
     if (!user || !vehicle) return
     let live = true
     ;(async () => {
       try {
+        // Editing: the service, plus any others that share its shop bill (one visit).
+        let group: string[] = logId ? [logId] : []
+        let linkRows: { log_id: string; receipt_id: string }[] = []
+        if (logId) {
+          const { data: own } = await read(supabase.from('service_log_receipts').select('*').eq('log_id', logId))
+          const rids = ((own ?? []) as typeof linkRows).map(x => x.receipt_id)
+          if (rids.length) {
+            const { data: all } = await read(supabase.from('service_log_receipts').select('*').in('receipt_id', rids))
+            linkRows = (all ?? []) as typeof linkRows
+          }
+        }
         const garage = await loadGarage(user.id, vehicle.id, vehicle.odometer, logId)
         if (!live) return
-        setCtx(garage)
         if (!logId) {
+          setCtx(garage)
           setOdo(String(vehicle.odometer))
-          if (productId) setParts([{ key: newId(), productId, qty: '1' }])
-          if (productId && !categoryId) {
-            const link = garage.links.find(l => l.product_id === productId && garage.categories.some(c => c.id === l.category_id))
-            if (link) setCatId(link.category_id)
+          if (productId) {
+            const link = categoryId ? null : garage.links.find(l => l.product_id === productId && garage.categories.some(c => c.id === l.category_id))
+            const first = newJob(categoryId ?? link?.category_id ?? '')
+            setJobs([first])
+            setParts([{ key: newId(), productId, qty: '1', jobKey: first.key }])
           }
           return
         }
-        const [{ data: log }, { data: links }] = await Promise.all([
-          read(supabase.from('service_logs').select('*').eq('id', logId).single()),
-          read(supabase.from('service_log_receipts').select('*').eq('log_id', logId)),
-        ])
-        if (!live || !log) return
-        const l = log as ServiceLog
+        // Only bills join a visit; a parts receipt can serve many unrelated services.
+        const billIds = new Set(linkRows.map(x => x.receipt_id).filter(rid => !garage.items.some(i => i.receipt_id === rid)))
+        group = [logId, ...new Set(linkRows.filter(x => billIds.has(x.receipt_id) && x.log_id !== logId).map(x => x.log_id))]
+        const { data: logs } = await read(supabase.from('service_logs').select('*').in('id', group))
+        // Stock must exclude every service in the visit, so editing them can re-plan.
+        const full = group.length > 1 ? await loadGarage(user.id, vehicle.id, vehicle.odometer, group) : garage
+        if (!live || !logs?.length) return
+        setCtx(full)
+        const byId = new Map((logs as ServiceLog[]).map(l => [l.id, l]))
+        const ordered = group.map(id => byId.get(id)).filter((l): l is ServiceLog => Boolean(l))
+        const l = ordered[0]
         setOriginal(l)
         setDate(l.date); setOdo(String(l.odometer || ''))
-        setCatId(l.category_id ?? ''); setCustomName(l.category_id ? '' : l.service_type)
         setWho(l.performed_by === 'shop' ? 'shop' : 'owner')
-        setShopName(l.shop_name ?? ''); setNotes(l.notes ?? '')
-        setShopEquivalent(l.shop_equivalent_cost != null ? String(l.shop_equivalent_cost) : '')
+        setShopName(ordered.find(x => x.shop_name)?.shop_name ?? '')
+        setNotes([...new Set(ordered.map(x => x.notes?.trim()).filter(Boolean))].join('\n'))
         setLegacyReceipt(l.receipt_url)
-        const used = garage.usage.filter(u => u.log_id === logId)
-        const byProduct = new Map<string, number>()
-        for (const u of used) byProduct.set(u.product_id, (byProduct.get(u.product_id) ?? 0) + Number(u.qty))
-        setParts([...byProduct].map(([pid, q]) => ({ key: newId(), productId: pid, qty: String(+q.toFixed(3)) })))
-        const partsCost = used.reduce((s, u) => s + Number(u.qty) * Number(u.unit_cost ?? 0), 0)
-        if (l.performed_by === 'shop' && l.cost != null) setCharged(String(+(Number(l.cost) - partsCost).toFixed(2)))
-        const linked = ((links ?? []) as { receipt_id: string }[]).map(x => garage.receipts.get(x.receipt_id)).filter(Boolean)
-        setBills(linked.filter(r => r!.no_products || !garage.items.some(i => i.receipt_id === r!.id))
-          .map(r => ({ receiptId: r!.id, label: [r!.store || 'Shop bill', r!.date ? format(new Date(r!.date + 'T00:00:00'), 'MMM d, yyyy') : null].filter(Boolean).join(' · '), image: r!.image_path })))
+        const rows: PartRow[] = []
+        const loaded: Job[] = ordered.map(x => {
+          const job: Job = { key: newId(), logId: x.id, catId: x.category_id ?? '', customName: x.category_id ? '' : x.service_type, charged: '', shopEquivalent: x.shop_equivalent_cost != null ? String(x.shop_equivalent_cost) : '' }
+          const used = full.usage.filter(u => u.log_id === x.id)
+          const byProduct = new Map<string, number>()
+          for (const u of used) byProduct.set(u.product_id, (byProduct.get(u.product_id) ?? 0) + Number(u.qty))
+          for (const [pid, q] of byProduct) rows.push({ key: newId(), productId: pid, qty: String(+q.toFixed(3)), jobKey: job.key })
+          const partsCost = used.reduce((s, u) => s + Number(u.qty) * Number(u.unit_cost ?? 0), 0)
+          if (x.performed_by === 'shop' && x.cost != null) job.charged = String(+(Number(x.cost) - partsCost).toFixed(2))
+          return job
+        })
+        setJobs(loaded)
+        setParts(rows)
+        setLinked(new Set(linkRows.map(x => `${x.log_id}:${x.receipt_id}`)))
+        const ownBills = [...new Set(linkRows.filter(x => billIds.has(x.receipt_id)).map(x => x.receipt_id))].map(rid => full.receipts.get(rid)).filter(Boolean)
+        setBills(ownBills.map(r => ({ receiptId: r!.id, label: [r!.store || 'Shop bill', r!.date ? format(new Date(r!.date + 'T00:00:00'), 'MMM d, yyyy') : null].filter(Boolean).join(' · '), image: r!.image_path })))
       } catch (e) {
         if (live) setLoadError(e instanceof Error ? e.message : 'Couldn’t load your parts and categories.')
       }
@@ -123,8 +152,16 @@ export default function ServiceForm({ logId, productId, categoryId, onClose, onS
     return () => { live = false }
   }, [user, vehicle, logId, productId, categoryId])
 
-  const cat = ctx?.categories.find(c => c.id === catId) ?? null
   const isShop = who === 'shop'
+  const catOf = (j: Job) => ctx?.categories.find(c => c.id === j.catId) ?? null
+  const nameOf = (j: Job) => (catOf(j)?.name ?? j.customName).trim()
+  const patchJob = (k: string, patch: Partial<Job>) => setJobs(js => js.map(j => (j.key === k ? { ...j, ...patch } : j)))
+  function removeJob(j: Job) {
+    const rest = jobs.filter(x => x.key !== j.key)
+    setJobs(rest)
+    setParts(ps => ps.map(p => (p.jobKey === j.key ? { ...p, jobKey: rest[0].key } : p)))
+    if (j.logId) setRemovedLogs(r => [...r, j.logId!])
+  }
 
   // ── Plan every stock part oldest-lot-first, in row order, so two rows of the
   //    same product don't both count the same lot. ──
@@ -154,34 +191,54 @@ export default function ServiceForm({ logId, productId, categoryId, onClose, onS
     return out
   }, [ctx, parts])
 
+  const partsCostOf = (jobKey: string) => parts.filter(p => p.jobKey === jobKey).reduce((s, p) => s + (planned.get(p.key)?.cost ?? 0), 0)
   const partsCost = [...planned.values()].reduce((s, p) => s + p.cost, 0)
-  const chargedN = num(charged)
-  const totalCost = isShop ? (chargedN != null ? chargedN + partsCost : (partsCost || null)) : (parts.length ? partsCost : null)
-  const saving$ = !isShop && num(shopEquivalent) != null && parts.length ? num(shopEquivalent)! - partsCost : null
+  const chargedTotal = jobs.reduce((s, j) => s + (num(j.charged) ?? 0), 0)
+  const anyCharged = jobs.some(j => num(j.charged) != null)
+  const costOf = (j: Job): number | null => {
+    const pc = partsCostOf(j.key), hasParts = parts.some(p => p.jobKey === j.key)
+    if (isShop) return num(j.charged) != null ? num(j.charged)! + pc : (pc || null)
+    return hasParts ? pc : null
+  }
+  const shopEqTotal = jobs.reduce((s, j) => s + (num(j.shopEquivalent) ?? 0), 0)
+  const saving$ = !isShop && jobs.some(j => num(j.shopEquivalent) != null) && parts.length ? shopEqTotal - partsCost : null
   const odoN = num(odo)
-  const odoWarning = odoPoints && odoN ? odometerProblem(odoPoints, date, odoN, [recordId]) : null
-  const name = (cat?.name ?? customName).trim()
-  const canSave = Boolean(ctx && date && odoN && name && !odoWarning && !saving)
-  const tiresOn = Boolean(cat?.tracks_tires && !logId)
+  const allLogIds = jobs.map(logIdOf)
+  const odoWarning = odoPoints && odoN ? odometerProblem(odoPoints, date, odoN, allLogIds) : null
+  const named = jobs.every(j => nameOf(j))
+  const canSave = Boolean(ctx && date && odoN && named && !odoWarning && !saving)
+  const tireJob = jobs.find(j => catOf(j)?.tracks_tires)
+  const tiresOn = Boolean(tireJob && !tireJob.logId)
+  const hasFresh = parts.some(p => p.fresh)
+  const multi = jobs.length > 1
 
-  function addPart(row: Omit<PartRow, 'key'>) { setParts(p => [...p, { ...row, key: newId() }]) }
+  function addPart(row: Omit<PartRow, 'key' | 'jobKey'>) { setParts(p => [...p, { ...row, key: newId(), jobKey: jobs[jobs.length - 1].key }]) }
 
   // ── Save ──────────────────────────────────────────────────────────────
   async function save() {
-    if (!user || !vehicle || !ctx || !odoN || !name) return
+    if (!user || !vehicle || !ctx || !odoN || !named) return
     setSaving(true); setError(null)
-    const logIdNow = recordId
     try {
       await ensureFreshSession()
-      const problem = await checkOdometer(vehicle.id, date, odoN, [logIdNow])
+      const problem = await checkOdometer(vehicle.id, date, odoN, [...allLogIds, ...removedLogs])
       if (problem) throw new Error(problem)
       const w = async (q: PromiseLike<{ error: { message: string } | null }>, what: string) => {
         const { error: e } = await withRetry(() => write(q), 2, 2500)
         if (e) throw new Error(`${what}: ${e.message}`)
       }
 
-      // Parts bought for this job: product (if new), receipt, line → a lot to draw from.
+      // The photo goes up first: it may also be the receipt for the parts bought on this visit.
+      const paths = new Map<string, string>()
+      for (const u of uploads) {
+        const path = (ids.current.keys[`path:${u.key}`] ??= receiptPath(user.id, u.file))
+        await uploadReceiptFile(path, u.file)
+        paths.set(u.key, path)
+      }
+      const partsPhoto = hasFresh && photoForParts && uploads.length ? paths.get(uploads[0].key)! : null
+
+      // Parts bought for this job: product (if new), one receipt per store and day, a line each → lots to draw from.
       const freshLots = new Map<string, { itemId: string; productId: string; unitCost: number }>()
+      const savedReceipts = new Set<string>()
       for (const row of parts) {
         if (!row.fresh) continue
         const f = row.fresh
@@ -190,84 +247,98 @@ export default function ServiceForm({ logId, productId, categoryId, onClose, onS
           pid = key(`prod:${row.key}`)
           await w(supabase.from('products').upsert({ id: pid, user_id: user.id, vehicle_id: null, name: f.newName.trim(), brand: null, unit: f.newUnit || guessUnit(f.newName) }), 'Adding the product')
         }
-        const rid = key(`rcpt:${row.key}`), iid = key(`item:${row.key}`)
+        const rid = key(freshReceiptKey(f, date)), iid = key(`item:${row.key}`)
         const bought = num(f.bought) ?? 0, price = num(f.price) ?? 0
-        await w(supabase.from('receipts').upsert({ id: rid, user_id: user.id, date: f.date || date, store: f.store.trim() || null, no_products: false }), 'Saving the receipt')
+        if (!savedReceipts.has(rid)) {
+          await w(supabase.from('receipts').upsert({ id: rid, user_id: user.id, date: f.date || date, store: f.store.trim() || null, no_products: false, image_path: partsPhoto }), 'Saving the receipt')
+          savedReceipts.add(rid)
+        }
         await w(supabase.from('receipt_items').upsert({ id: iid, receipt_id: rid, product_id: pid, qty: bought, unit_cost: bought > 0 ? price / bought : null }), 'Saving the receipt line')
         freshLots.set(row.key, { itemId: iid, productId: pid, unitCost: bought > 0 ? price / bought : 0 })
       }
 
-      const fields = {
-        service_type: name, category_id: cat?.id ?? null, record_type: cat?.category_type ?? 'maintenance',
-        performed_by: who, shop_name: isShop ? (shopName.trim() || null) : null,
-        date, odometer: odoN, cost: totalCost != null ? Math.round(totalCost * 100) / 100 : null,
-        shop_equivalent_cost: isShop ? null : num(shopEquivalent), notes: notes.trim() || null,
-        ...(dropLegacy ? { receipt_url: null } : {}),
-      }
-      if (logId) await w(supabase.from('service_logs').update(fields).eq('id', logIdNow), 'Saving the service')
-      else await w(supabase.from('service_logs').upsert({ id: logIdNow, user_id: user.id, vehicle_id: vehicle.id, ...fields }), 'Saving the service')
+      for (const j of jobs) {
+        const id = logIdOf(j), cat = catOf(j), cost = costOf(j)
+        const fields = {
+          service_type: nameOf(j), category_id: cat?.id ?? null, record_type: cat?.category_type ?? 'maintenance',
+          performed_by: who, shop_name: isShop ? (shopName.trim() || null) : null,
+          date, odometer: odoN, cost: cost != null ? Math.round(cost * 100) / 100 : null,
+          shop_equivalent_cost: isShop ? null : num(j.shopEquivalent), notes: notes.trim() || null,
+          ...(dropLegacy && j.logId === logId ? { receipt_url: null } : {}),
+        }
+        if (j.logId) await w(supabase.from('service_logs').update(fields).eq('id', id), 'Saving the service')
+        else await w(supabase.from('service_logs').upsert({ id, user_id: user.id, vehicle_id: vehicle.id, ...fields }), 'Saving the service')
 
-      // Parts used: replace this service's usage with the plan above.
-      if (logId) await w(supabase.from('service_product_usage').delete().eq('log_id', logIdNow), 'Updating parts')
-      for (const row of parts) {
-        const q = num(row.qty)
-        if (!q || q <= 0) continue
-        const fresh = freshLots.get(row.key)
-        if (fresh) {
-          await w(supabase.from('service_product_usage').upsert({ id: key(`use:${row.key}:fresh`), log_id: logIdNow, product_id: fresh.productId, receipt_item_id: fresh.itemId, qty: q, unit_cost: fresh.unitCost }), 'Saving a part')
-          continue
+        // Parts used: replace this service's usage with the plan above.
+        if (j.logId) await w(supabase.from('service_product_usage').delete().eq('log_id', id), 'Updating parts')
+        for (const row of parts.filter(p => p.jobKey === j.key)) {
+          const q = num(row.qty)
+          if (!q || q <= 0) continue
+          const fresh = freshLots.get(row.key)
+          if (fresh) {
+            await w(supabase.from('service_product_usage').upsert({ id: key(`use:${row.key}:fresh:${id}`), log_id: id, product_id: fresh.productId, receipt_item_id: fresh.itemId, qty: q, unit_cost: fresh.unitCost }), 'Saving a part')
+            continue
+          }
+          const p = planned.get(row.key)!
+          for (const step of p.plan) {
+            const lot = step.lot.lot
+            await w(supabase.from('service_product_usage').upsert({
+              id: key(`use:${row.key}:${lot.id}:${id}`), log_id: id, product_id: row.productId,
+              receipt_item_id: lot.kind === 'receipt' ? lot.id : null, qty: step.qty, unit_cost: lot.unitCost,
+            }), 'Saving a part')
+          }
+          if (p.short > 0) {
+            await w(supabase.from('service_product_usage').upsert({ id: key(`use:${row.key}:short:${id}`), log_id: id, product_id: row.productId, receipt_item_id: null, qty: p.short, unit_cost: null }), 'Saving a part')
+          }
+          // Using a product for a categorised service says what it's for.
+          if (cat && !ctx.links.some(l => l.product_id === row.productId && l.category_id === cat.id)) {
+            await write(supabase.from('product_category_links').upsert({ product_id: row.productId, category_id: cat.id })).catch(() => {})
+          }
         }
-        const p = planned.get(row.key)!
-        for (const step of p.plan) {
-          const lot = step.lot.lot
-          await w(supabase.from('service_product_usage').upsert({
-            id: key(`use:${row.key}:${lot.id}`), log_id: logIdNow, product_id: row.productId,
-            receipt_item_id: lot.kind === 'receipt' ? lot.id : null, qty: step.qty, unit_cost: lot.unitCost,
-          }), 'Saving a part')
-        }
-        if (p.short > 0) {
-          await w(supabase.from('service_product_usage').upsert({ id: key(`use:${row.key}:short`), log_id: logIdNow, product_id: row.productId, receipt_item_id: null, qty: p.short, unit_cost: null }), 'Saving a part')
+        for (const row of parts.filter(p => p.jobKey === j.key && freshLots.has(p.key))) {
+          const pid = freshLots.get(row.key)!.productId
+          if (cat && !ctx.links.some(l => l.product_id === pid && l.category_id === cat.id)) {
+            await write(supabase.from('product_category_links').upsert({ product_id: pid, category_id: cat.id })).catch(() => {})
+          }
         }
       }
 
-      // Service receipts (shop bills).
+      // Services taken off this visit.
+      for (const id of removedLogs) await w(supabase.from('service_logs').delete().eq('id', id), 'Removing a service')
+
+      // Shop bills belong to every service on the visit.
       for (const rid of removedBills) {
-        await w(supabase.from('service_log_receipts').delete().eq('log_id', logIdNow).eq('receipt_id', rid), 'Removing a receipt')
+        for (const id of [...allLogIds, ...removedLogs]) await w(supabase.from('service_log_receipts').delete().eq('log_id', id).eq('receipt_id', rid), 'Removing a receipt')
         const r = ctx.receipts.get(rid)
         if (r && !ctx.items.some(i => i.receipt_id === rid)) {
           await w(supabase.from('receipts').delete().eq('id', rid), 'Removing a receipt')
           if (r.image_path) await write(supabase.storage.from('receipts').remove([r.image_path])).catch(() => {})
         }
       }
+      const keptBills = bills.filter(b => !removedBills.includes(b.receiptId)).map(b => b.receiptId)
       for (const u of uploads) {
-        const path = (ids.current.keys[`path:${u.key}`] ??= receiptPath(user.id, u.file))
-        await uploadReceiptFile(path, u.file)
         const rid = key(`bill:${u.key}`)
-        await w(supabase.from('receipts').upsert({ id: rid, user_id: user.id, date, store: shopName.trim() || null, image_path: path, total_cost: chargedN, no_products: true }), 'Saving the bill')
-        await w(supabase.from('service_log_receipts').upsert({ log_id: logIdNow, receipt_id: rid }), 'Attaching the bill')
+        await w(supabase.from('receipts').upsert({ id: rid, user_id: user.id, date, store: shopName.trim() || null, image_path: paths.get(u.key)!, total_cost: isShop && anyCharged ? chargedTotal : null, no_products: true }), 'Saving the bill')
+        keptBills.push(rid)
+      }
+      for (const rid of keptBills) {
+        for (const id of allLogIds) {
+          if (linked.has(`${id}:${rid}`)) continue
+          await w(supabase.from('service_log_receipts').upsert({ log_id: id, receipt_id: rid }), 'Attaching the bill')
+        }
       }
       if (dropLegacy && legacyReceipt) await write(supabase.storage.from('receipts').remove([legacyReceipt])).catch(() => {})
 
-      if (tiresOn) await saveTires(logIdNow, odoN)
-
-      // Using a product for a categorised service says what it's for.
-      if (cat) {
-        for (const row of parts) {
-          const pid = freshLots.get(row.key)?.productId ?? row.productId
-          if (pid && !ctx.links.some(l => l.product_id === pid && l.category_id === cat.id)) {
-            await write(supabase.from('product_category_links').upsert({ product_id: pid, category_id: cat.id })).catch(() => {})
-          }
-        }
-      }
+      if (tiresOn && tireJob) await saveTires(logIdOf(tireJob), odoN)
       if (odoN > vehicle.odometer) await write(supabase.from('vehicles').update({ odometer: odoN }).eq('id', vehicle.id)).catch(() => {})
-      onSaved(logId ? 'Service updated' : `${name} saved`)
+      const names = jobs.map(nameOf)
+      onSaved(logId ? (multi ? 'Services updated' : 'Service updated') : `${names.join(', ')} saved`)
     } catch (e) {
       setError(e instanceof Error ? e.message : String(e))
     } finally {
       setSaving(false)
     }
   }
-
   async function saveTires(logIdNow: string, odometer: number) {
     if (!user || !vehicle || !ctx) return
     const td = tires
@@ -304,10 +375,12 @@ export default function ServiceForm({ logId, productId, categoryId, onClose, onS
         await write(supabase.from('receipts').delete().eq('id', b.receiptId))
         if (b.image) await write(supabase.storage.from('receipts').remove([b.image])).catch(() => {})
       }
-      const { error: e } = await withRetry(() => write(supabase.from('service_logs').delete().eq('id', logId)), 2, 2500)
-      if (e) throw new Error(e.message)
+      for (const id of [...jobs.filter(j => j.logId).map(j => j.logId!), ...removedLogs]) {
+        const { error: e } = await withRetry(() => write(supabase.from('service_logs').delete().eq('id', id)), 2, 2500)
+        if (e) throw new Error(e.message)
+      }
       if (legacyReceipt) await write(supabase.storage.from('receipts').remove([legacyReceipt])).catch(() => {})
-      onSaved('Service deleted. Its parts went back into stock.')
+      onSaved(multi ? 'Services deleted. Their parts went back into stock.' : 'Service deleted. Its parts went back into stock.')
     } catch (e) {
       setError(`Couldn’t delete: ${e instanceof Error ? e.message : String(e)}`)
       setSaving(false)
@@ -316,11 +389,12 @@ export default function ServiceForm({ logId, productId, categoryId, onClose, onS
   }
 
   const unitOf = (pid: string) => ctx?.products.find(p => p.id === pid)?.unit ?? 'each'
+  const visible = ctx?.categories.filter(c => c.is_visible !== false) ?? []
 
   return (
     <>
-      <Dialog open onClose={onClose} title={logId ? 'Edit service' : 'Log service'} size="lg"
-        subtitle={logId && original ? `${original.service_type} · ${format(new Date(original.date + 'T00:00:00'), 'MMM d, yyyy')}` : undefined}
+      <Dialog open onClose={onClose} title={logId ? (multi ? 'Edit visit' : 'Edit service') : 'Log service'} size="lg"
+        subtitle={logId && original ? `${jobs.map(nameOf).filter(Boolean).join(', ')} · ${format(new Date(original.date + 'T00:00:00'), 'MMM d, yyyy')}` : undefined}
         primary={{ label: 'Save', onClick: save, disabled: !canSave, loading: saving }}>
         {!ctx ? (
           loadError ? <p className="type-body text-error">{loadError}</p> : <div className="space-y-4">{[0, 1, 2, 3].map(i => <Skeleton key={i} className="h-14" />)}</div>
@@ -332,23 +406,37 @@ export default function ServiceForm({ logId, productId, categoryId, onClose, onS
                 error={odoWarning ?? undefined} helper={!odoWarning ? (odoN ? 'Fits the readings around this date' : 'Every service needs one') : undefined} />
             </div>
 
-            <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
-              <SelectField label="What was done" value={catId} onChange={e => setCatId(e.target.value)}>
-                <option value="">Something else…</option>
-                {ctx.categories.filter(c => c.is_visible !== false).map(c => <option key={c.id} value={c.id}>{c.name}</option>)}
-              </SelectField>
-              {!catId && <TextField label="Name it" placeholder="e.g. Battery replacement" value={customName} onChange={e => setCustomName(e.target.value)} />}
-            </div>
-
             <Segmented label="Who did the work" className="w-full" value={who} onChange={setWho}
               options={[{ value: 'shop', label: 'Shop', icon: 'storefront' }, { value: 'owner', label: 'DIY', icon: 'handyman' }]} />
+            {isShop && <TextField label="Shop" placeholder="e.g. Honda of Bay Ridge" value={shopName} onChange={e => setShopName(e.target.value)} />}
 
-            {isShop && (
-              <div className="grid grid-cols-2 gap-3">
-                <TextField label="Charged" prefix="$" type="number" inputMode="decimal" value={charged} onChange={e => setCharged(e.target.value)} />
-                <TextField label="Shop" placeholder="e.g. Honda of Bay Ridge" value={shopName} onChange={e => setShopName(e.target.value)} />
-              </div>
-            )}
+            {/* What was done: one or more services on this visit */}
+            <section className="flex flex-col gap-3">
+              <h3 className="type-title-sm text-on-surface-variant flex items-center gap-2"><Icon name="build" size={18} />What was done</h3>
+              {jobs.map((j, i) => (
+                <div key={j.key} className={multi ? 'rounded-2xl bg-surface-container-highest [--field-bg:var(--md-surface-container-highest)] p-3 flex flex-col gap-3' : 'flex flex-col gap-3'}>
+                  <div className="flex items-start gap-2">
+                    <div className="flex-1 min-w-0 grid grid-cols-1 sm:grid-cols-2 gap-3">
+                      <SelectField label={multi ? `Service ${i + 1}` : 'Service'} value={j.catId} onChange={e => patchJob(j.key, { catId: e.target.value })}>
+                        <option value="">Something else…</option>
+                        {visible.map(c => <option key={c.id} value={c.id}>{c.name}</option>)}
+                      </SelectField>
+                      {!j.catId && <TextField label="Name it" placeholder="e.g. Battery replacement" value={j.customName} onChange={e => patchJob(j.key, { customName: e.target.value })} />}
+                      {isShop && (
+                        <TextField label={multi ? 'Charged for this' : 'Charged'} prefix="$" type="number" inputMode="decimal" value={j.charged} onChange={e => patchJob(j.key, { charged: e.target.value })} />
+                      )}
+                      {!isShop && (
+                        <TextField label="Shop would charge" prefix="$" type="number" inputMode="decimal" placeholder="optional" value={j.shopEquivalent} onChange={e => patchJob(j.key, { shopEquivalent: e.target.value })} />
+                      )}
+                    </div>
+                    {multi && <IconButton icon="close" label={`Remove ${nameOf(j) || 'this service'}`} className="mt-2" onClick={() => removeJob(j)} />}
+                  </div>
+                </div>
+              ))}
+              <Button variant="text" icon="add" className="self-start -ml-2" onClick={() => setJobs(js => [...js, newJob()])}>Add another service</Button>
+              {isShop && multi && anyCharged && <p className="type-body text-on-surface-variant">Bill total {usd(chargedTotal)} across {jobs.length} services.</p>}
+              {removedLogs.length > 0 && <p className="type-body-sm text-on-surface-variant">{removedLogs.length} service{removedLogs.length === 1 ? '' : 's'} will be deleted when you save.</p>}
+            </section>
 
             {/* Parts */}
             <section className="flex flex-col gap-2">
@@ -362,36 +450,45 @@ export default function ServiceForm({ logId, productId, categoryId, onClose, onS
                 const p = planned.get(row.key)
                 const unit = row.fresh && !row.productId ? (row.fresh.newUnit || 'each') : unitOf(row.productId)
                 return (
-                  <div key={row.key} className="flex items-center gap-3 rounded-xl bg-surface-container-highest/70 pl-4 pr-1 py-2">
-                    <div className="flex-1 min-w-0">
-                      <p className="type-body-lg text-on-surface truncate">{prod ? productLabel(prod) : row.fresh?.newName || 'Product'}</p>
-                      <p className={`type-body-sm flex items-center gap-1 truncate ${p?.short ? 'text-error' : 'text-primary'}`}>
-                        <Icon name={p?.short ? 'warning' : row.fresh || p?.plan.some(x => x.lot.lot.kind === 'receipt') ? 'receipt_long' : 'inventory_2'} size={14} />
-                        {p?.short ? `Only ${fmtQty(+(num(row.qty)! - p.short).toFixed(3), unit)} in stock` : p?.source}
-                        {p && p.cost > 0 && <span className="text-on-surface-variant"> · {usd(p.cost)}</span>}
-                      </p>
+                  <div key={row.key} className="rounded-xl bg-surface-container-highest/70 pl-4 pr-1 py-2 flex flex-col gap-2">
+                    <div className="flex items-center gap-3">
+                      <div className="flex-1 min-w-0">
+                        <p className="type-body-lg text-on-surface truncate">{prod ? productLabel(prod) : row.fresh?.newName || 'Product'}</p>
+                        <p className={`type-body-sm flex items-center gap-1 truncate ${p?.short ? 'text-error' : 'text-primary'}`}>
+                          <Icon name={p?.short ? 'warning' : row.fresh || p?.plan.some(x => x.lot.lot.kind === 'receipt') ? 'receipt_long' : 'inventory_2'} size={14} />
+                          {p?.short ? `Only ${fmtQty(+(num(row.qty)! - p.short).toFixed(3), unit)} in stock` : p?.source}
+                          {p && p.cost > 0 && <span className="text-on-surface-variant"> · {usd(p.cost)}</span>}
+                        </p>
+                      </div>
+                      <input aria-label="Amount used" type="number" inputMode="decimal" value={row.qty}
+                        onChange={e => setParts(ps => ps.map((x, j) => j === i ? { ...x, qty: e.target.value } : x))}
+                        className="w-16 h-10 rounded-lg bg-surface border border-outline px-2 text-right tabular-nums type-body-lg outline-none focus:border-primary focus:border-2" />
+                      <span className="type-body text-on-surface-variant w-8">{unit === 'each' ? '' : unit}</span>
+                      <IconButton icon="close" label="Remove part" size="sm" onClick={() => setParts(ps => ps.filter((_, j) => j !== i))} />
                     </div>
-                    <input aria-label="Amount used" type="number" inputMode="decimal" value={row.qty}
-                      onChange={e => setParts(ps => ps.map((x, j) => j === i ? { ...x, qty: e.target.value } : x))}
-                      className="w-16 h-10 rounded-lg bg-surface border border-outline px-2 text-right tabular-nums type-body-lg outline-none focus:border-primary focus:border-2" />
-                    <span className="type-body text-on-surface-variant w-8">{unit === 'each' ? '' : unit}</span>
-                    <IconButton icon="close" label="Remove part" size="sm" onClick={() => setParts(ps => ps.filter((_, j) => j !== i))} />
+                    {multi && (
+                      <label className="flex items-center gap-2 type-body-sm text-on-surface-variant pr-3">
+                        For
+                        <select aria-label="Which service this part was for" value={row.jobKey}
+                          onChange={e => setParts(ps => ps.map((x, j) => j === i ? { ...x, jobKey: e.target.value } : x))}
+                          className="flex-1 min-w-0 h-8 rounded-lg bg-surface border border-outline-variant px-2 type-body text-on-surface outline-none focus:border-primary">
+                          {jobs.map((jb, n) => <option key={jb.key} value={jb.key}>{nameOf(jb) || `Service ${n + 1}`}</option>)}
+                        </select>
+                      </label>
+                    )}
                   </div>
                 )
               })}
               <Button variant="tonal" icon="add" className="self-start" onClick={() => setPicker(true)}>Add part</Button>
             </section>
 
-            {!isShop && (
+            {!isShop && parts.length > 0 && (
               <div className="flex flex-col gap-1">
-                <div className="grid grid-cols-2 gap-3">
-                  <TextField label="Shop would charge" prefix="$" type="number" inputMode="decimal" placeholder="optional" value={shopEquivalent} onChange={e => setShopEquivalent(e.target.value)} />
-                  <ReadoutField label="Parts cost" value={parts.length ? usd(partsCost) : '—'} />
-                </div>
+                <ReadoutField label="Parts cost" value={usd(partsCost)} />
                 {saving$ != null && <p className={`type-body px-1 mt-1 ${saving$ >= 0 ? 'text-[var(--md-success)]' : 'text-on-surface-variant'}`}>{saving$ >= 0 ? `Saved ${usd(saving$)} doing it yourself.` : `${usd(-saving$)} more than a shop would charge.`}</p>}
               </div>
             )}
-            {isShop && partsCost > 0 && chargedN != null && <p className="type-body text-on-surface-variant">Total {usd(chargedN + partsCost)}: {usd(chargedN)} to the shop and {usd(partsCost)} in your parts.</p>}
+            {isShop && partsCost > 0 && anyCharged && <p className="type-body text-on-surface-variant">Total {usd(chargedTotal + partsCost)}: {usd(chargedTotal)} to the shop and {usd(partsCost)} in your parts.</p>}
 
             {/* Receipts */}
             <section className="flex flex-col gap-2">
@@ -431,16 +528,22 @@ export default function ServiceForm({ logId, productId, categoryId, onClose, onS
                   <IconButton icon="close" size="sm" label="Remove" onClick={() => setUploads(us => us.filter(x => x.key !== u.key))} />
                 </div>
               ))}
+              {uploads.length > 0 && hasFresh && (
+                <label className="flex items-start gap-3 cursor-pointer">
+                  <input type="checkbox" checked={photoForParts} onChange={e => setPhotoForParts(e.target.checked)} className="mt-1 w-[18px] h-[18px] accent-[var(--md-primary)]" />
+                  <span className="type-body text-on-surface">The photo is also the receipt for the parts I just bought<span className="block type-body-sm text-on-surface-variant">One paper receipt with services and products on it.</span></span>
+                </label>
+              )}
               <input ref={fileRef} type="file" accept="image/*,application/pdf" hidden
                 onChange={e => { const f = e.target.files?.[0]; if (f?.type.startsWith('image/')) setToCrop(f); else if (f) attach(f); e.target.value = '' }} />
               <Button variant="outlined" icon="add_a_photo" className="self-start" onClick={() => fileRef.current?.click()}>{isShop ? 'Add the shop’s bill' : 'Add a receipt'}</Button>
-              <p className="type-body-sm text-on-surface-variant">Receipts for the parts above attach themselves, whenever you bought them. A photo added here belongs to this service.</p>
+              <p className="type-body-sm text-on-surface-variant">Receipts for the parts above attach themselves, whenever you bought them. A photo added here belongs to {multi ? 'every service on this visit' : 'this service'}.</p>
             </section>
 
             {tiresOn && (
               <TireFitting draft={tires} onChange={p => setTires(t => ({ ...t, ...p }))} lives={ctx.tireLives} products={ctx.tireProducts} />
             )}
-            {cat?.tracks_tires && logId && <p className="type-body text-on-surface-variant">Tire positions from this service are edited in Stock → Tires.</p>}
+            {tireJob?.logId && <p className="type-body text-on-surface-variant">Tire positions from this service are edited in Stock → Tires.</p>}
 
             <TextArea label="Notes" rows={2} value={notes} onChange={e => setNotes(e.target.value)} />
 
@@ -452,34 +555,34 @@ export default function ServiceForm({ logId, productId, categoryId, onClose, onS
             )}
 
             {logId && (
-              <Button variant="danger" icon="delete" className="self-start -ml-2" onClick={() => setConfirmDelete(true)}>Delete this service</Button>
+              <Button variant="danger" icon="delete" className="self-start -ml-2" onClick={() => setConfirmDelete(true)}>{multi ? 'Delete this visit' : 'Delete this service'}</Button>
             )}
           </div>
         )}
       </Dialog>
 
       {picker && ctx && (
-        <PartPicker ctx={ctx} categoryId={catId} date={date} taken={parts}
+        <PartPicker ctx={ctx} categoryIds={jobs.map(j => j.catId).filter(Boolean)} date={date} taken={parts}
           onClose={() => setPicker(false)}
           onPick={row => { addPart(row); setPicker(false) }} />
       )}
       {toCrop && <ImageCropModal file={toCrop} onConfirm={f => { attach(f); setToCrop(null) }} onCancel={() => setToCrop(null)} />}
 
-      <Confirm open={confirmDelete} title="Delete this service?" confirmLabel="Delete" danger busy={saving}
+      <Confirm open={confirmDelete} title={multi ? 'Delete this visit?' : 'Delete this service?'} confirmLabel="Delete" danger busy={saving}
         onCancel={() => setConfirmDelete(false)} onConfirm={remove}
-        body={<>The {parts.length ? `${parts.length} part${parts.length === 1 ? '' : 's'} it used go back into stock` : 'service is removed'}{bills.length ? ', and its shop bill is deleted' : ''}. Product receipts are kept: they belong to the products.</>} />
+        body={<>{multi ? `All ${jobs.length} services are removed` : 'The service is removed'}{parts.length ? `, and the ${parts.length} part${parts.length === 1 ? '' : 's'} used go back into stock` : ''}{bills.length ? '. Its shop bill is deleted too' : ''}. Product receipts are kept: they belong to the products.</>} />
     </>
   )
 }
 
 /* ── Add part: from stock, or from a receipt for something just bought ───── */
-function PartPicker({ ctx, categoryId, date, taken, onClose, onPick }: {
+function PartPicker({ ctx, categoryIds, date, taken, onClose, onPick }: {
   ctx: GarageContext
-  categoryId: string
+  categoryIds: string[]
   date: string
   taken: PartRow[]
   onClose: () => void
-  onPick: (row: Omit<PartRow, 'key'>) => void
+  onPick: (row: Omit<PartRow, 'key' | 'jobKey'>) => void
 }) {
   const [tab, setTab] = useState<'stock' | 'new'>('stock')
   const [query, setQuery] = useState('')
@@ -487,7 +590,7 @@ function PartPicker({ ctx, categoryId, date, taken, onClose, onPick }: {
   const takenQty = (pid: string) => taken.filter(t => t.productId === pid && !t.fresh).reduce((s, t) => s + (num(t.qty) ?? 0), 0)
   const inStock = [...ctx.stock.values()].map(s => ({ s, left: +(s.onHand - takenQty(s.product.id)).toFixed(3) })).filter(x => x.left > 0)
   const matches = (x: { s: { product: { name: string; brand: string | null } } }) => !query || productLabel(x.s.product).toLowerCase().includes(query.toLowerCase())
-  const suggested = inStock.filter(x => categoryId && ctx.links.some(l => l.product_id === x.s.product.id && l.category_id === categoryId)).filter(matches)
+  const suggested = inStock.filter(x => ctx.links.some(l => l.product_id === x.s.product.id && categoryIds.includes(l.category_id))).filter(matches)
   const rest = inStock.filter(x => !suggested.includes(x)).filter(matches)
   const freshProduct = ctx.products.find(p => p.id === fresh.productId)
   const freshUnit = freshProduct?.unit ?? fresh.newUnit
@@ -521,7 +624,7 @@ function PartPicker({ ctx, categoryId, date, taken, onClose, onPick }: {
         <div className="pt-4">
           <TextField label="Search your stock" value={query} onChange={e => setQuery(e.target.value)} />
           <div className="-mx-4 sm:-mx-6 mt-2">
-            {suggested.length > 0 && <p className="px-4 sm:px-6 pt-3 pb-1 type-title-sm text-primary">Used for this service</p>}
+            {suggested.length > 0 && <p className="px-4 sm:px-6 pt-3 pb-1 type-title-sm text-primary">Used for {categoryIds.length > 1 ? "these services" : "this service"}</p>}
             {suggested.map(row)}
             {rest.length > 0 && <p className="px-4 sm:px-6 pt-3 pb-1 type-title-sm text-on-surface-variant">{suggested.length ? 'Everything else in stock' : 'In stock'}</p>}
             {rest.map(row)}

@@ -36,7 +36,7 @@ export interface GarageContext {
   receipts: Map<string, Receipt>
   items: ReceiptItem[]
   usage: ServiceProductUsage[]
-  /** Stock with the excluded service's own usage put back, so editing it can re-plan. */
+  /** Stock with the excluded services' own usage put back, so editing them can re-plan. */
   stock: Map<string, ProductStock>
   tireLives: TireLife[]
   tireProducts: { id: string; name: string }[]
@@ -78,10 +78,11 @@ export async function fetchGarageRows(userId: string, vehicleId: string): Promis
   }
 }
 
-export function buildGarage(rows: GarageRows, currentOdo: number, excludeLogId?: string): GarageContext {
+export function buildGarage(rows: GarageRows, currentOdo: number, exclude?: string | string[]): GarageContext {
+  const skip = new Set(exclude == null ? [] : typeof exclude === 'string' ? [exclude] : exclude)
   const { products, categories, links } = rows
   const dates = Object.fromEntries(rows.logs.map(l => [l.id, l.date]))
-  const stock = computeStock(products, rows.receipts, rows.items, rows.usage.filter(u => u.log_id !== excludeLogId),
+  const stock = computeStock(products, rows.receipts, rows.items, rows.usage.filter(u => !skip.has(u.log_id)),
     rows.adjustments, id => dates[id] ?? null)
   // A tire product is one typed or named as a tire, or one "used for" a tire category.
   const tireCats = new Set(categories.filter(c => c.tracks_tires).map(c => c.id))
@@ -98,8 +99,8 @@ export function buildGarage(rows: GarageRows, currentOdo: number, excludeLogId?:
 }
 
 /** Fresh rows and stock in one go, for a form that just opened. */
-export async function loadGarage(userId: string, vehicleId: string, currentOdo: number, excludeLogId?: string): Promise<GarageContext> {
-  return buildGarage(await fetchGarageRows(userId, vehicleId), currentOdo, excludeLogId)
+export async function loadGarage(userId: string, vehicleId: string, currentOdo: number, exclude?: string | string[]): Promise<GarageContext> {
+  return buildGarage(await fetchGarageRows(userId, vehicleId), currentOdo, exclude)
 }
 
 /** "Costco · Jul 14" for a lot, or why it has no receipt. */

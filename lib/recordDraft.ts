@@ -88,7 +88,14 @@ export const emptyReceipt = (date: string): ReceiptDraft => ({
 
 export interface TagRef { receiptKey: string; tagKey: string }
 
-export const emptyTireDraft = (): TireDraft => ({ scope: 'all', corners: [], source: 'new', productId: '', storedSetKey: '', storedPicks: {}, expectedLife: '', oldFate: 'scrapped' })
+export const emptyTireDraft = (): TireDraft => ({ scope: 'all', corners: [], source: 'new', productId: '', newName: '', newBrand: '', storedSetKey: '', storedPicks: {}, expectedLife: '', oldFate: 'scrapped' })
+
+/** `productId` value for a tire model typed in during the fitting. */
+export const NEW_TIRE_MODEL = 'new'
+
+/** A rotation logged as a service: the pattern used ('' = the recommended one), or stop tracking corners. */
+export interface RotationDraft { patternKey: string; untrack: boolean }
+export const emptyRotationDraft = (): RotationDraft => ({ patternKey: '', untrack: false })
 
 export interface ServiceGroup {
   key: string
@@ -117,7 +124,9 @@ export interface TireDraft {
   scope: 'all' | 'some'
   corners: string[]                    // when scope is 'some'
   source: 'new' | 'storage'
-  productId: string                    // source 'new'
+  productId: string                    // source 'new'; NEW_TIRE_MODEL = typed in below
+  newName: string                      // a new tire model: name (with size), and brand
+  newBrand: string
   storedSetKey: string                 // source 'storage', scope 'all'
   storedPicks: Record<string, string>  // source 'storage', scope 'some': corner -> tire id
   expectedLife: string

@@ -15,10 +15,11 @@ import { fmtQty } from '@/lib/units'
 import { receiptTitle } from '@/lib/receipts'
 import type { ProductStock } from '@/lib/inventory'
 import TirePanel from '@/components/tires/TirePanel'
-import RotateTiresModal from '@/components/tires/RotateTiresModal'
+import { ensureTireCategory } from '@/lib/categories'
+import { saveMessage } from '@/lib/recover'
 import { type IconName } from '@/components/ui/Icon'
 import {
-  Avatar, Button, Card, Chip, Dialog, EmptyState, Icon, IconButton, ListItem, Metric, Pill, Skeleton, Tabs, TextField,
+  Avatar, Button, Card, Chip, Dialog, EmptyState, Icon, IconButton, ListItem, Metric, Pill, Skeleton, Tabs, TextField, useSnackbar,
 } from '@/components/ui/md'
 import type { Product } from '@/lib/types'
 
@@ -47,7 +48,8 @@ export default function StockPage() {
   const [tab, setTab] = useState<Tab>('stock')
   const [selected, setSelected] = useState<string | null>(null)
   const [query, setQuery] = useState('')
-  const [rotate, setRotate] = useState(false)
+  const snack = useSnackbar()
+  const [opening, setOpening] = useState(false)
 
   // Deep link from the Services health map: /products?tires=1
   useEffect(() => {
@@ -86,7 +88,12 @@ export default function StockPage() {
   const typeName = (p: ProductU) => data.types.find(t => t.id === p.product_type_id)?.name
   const titleOf = (p: ProductU) => typeName(p) ?? p.name
   const subOf = (p: ProductU) => (typeName(p) ? [p.name, p.brand].filter(Boolean).join(' · ') : p.brand ?? '')
-  const hasTires = g.tireLives.some(l => !l.retired) || g.categories.some(c => c.tracks_tires)
+  // Tire jobs are services; the car gets its built-in tire category if it doesn't have it yet.
+  const tireJob = async (kind: 'fit' | 'rotate') => {
+    if (!user || opening) return
+    setOpening(true)
+    try { open({ kind: 'service', categoryId: await ensureTireCategory(kind, user.id, vehicle.id) }) } catch (e) { snack(saveMessage(e)) } finally { setOpening(false) }
+  }
   const sel = selected ? g.stock.get(selected) ?? null : null
 
   const productRow = (s: ProductStock) => {
@@ -129,7 +136,7 @@ export default function StockPage() {
           { value: 'stock', label: 'In stock', icon: 'inventory_2' },
           { value: 'products', label: 'All products', icon: 'category' },
           { value: 'receipts', label: 'Receipts', icon: 'receipt_long' },
-          ...(hasTires ? [{ value: 'tires' as const, label: 'Tires', icon: 'tire_repair' as const }] : []),
+          { value: 'tires', label: 'Tires', icon: 'tire_repair' },
         ]} />
 
       {tab === 'tires' ? (
@@ -138,7 +145,7 @@ export default function StockPage() {
             <TirePanel lives={g.tireLives} currentOdometer={vehicle.odometer}
               productName={id => { const p = g.products.find(x => x.id === id); return p ? [p.brand, p.name].filter(Boolean).join(' ') : 'Tire' }}
               trackPositions={vehicle.track_tire_positions !== false}
-              onRotate={() => setRotate(true)}
+              onRotate={() => tireJob('rotate')}
               onResumeTracking={async () => {
                 await runSave(() => step(() => supabase.from('vehicles').update({ track_tire_positions: true }).eq('id', vehicle.id)).then(() => {}))
                 await refreshVehicle()
@@ -147,11 +154,8 @@ export default function StockPage() {
           <Card variant="filled" className="p-5 flex flex-col gap-3">
             <p className="type-title text-on-surface">Tire jobs</p>
             <p className="type-body text-on-surface-variant">New tires are logged as a service; the fitting step records which tire went where.</p>
-            <Button icon="rotate_right" variant="tonal" onClick={() => setRotate(true)} disabled={!g.tireLives.some(l => l.mounted)}>Rotate tires</Button>
-            <Button icon="add" variant="outlined" onClick={() => {
-              const cat = g.categories.find(c => c.tracks_tires)
-              open({ kind: 'service', categoryId: cat?.id })
-            }}>Log new tires</Button>
+            <Button icon="rotate_right" variant="tonal" onClick={() => tireJob('rotate')} disabled={opening || !g.tireLives.some(l => l.mounted)}>Rotate tires</Button>
+            <Button icon="add" variant="outlined" onClick={() => tireJob('fit')} disabled={opening}>Log new tires</Button>
           </Card>
         </div>
       ) : (
@@ -218,13 +222,6 @@ export default function StockPage() {
       <Dialog open={Boolean(sel) && !desktop && tab !== 'receipts'} onClose={() => setSelected(null)} title={sel ? titleOf(sel.product) : ''} size="lg">
         {sel && <ProductDetail s={sel} data={data} title={titleOf(sel.product)} sub={subOf(sel.product)} compact />}
       </Dialog>
-
-      {rotate && (
-        <RotateTiresModal vehicle={vehicle} lives={g.tireLives} events={data.tireEvents} products={g.products} categories={g.categories}
-          onClose={() => setRotate(false)}
-          onSaved={async () => { setRotate(false); await refreshVehicle(); reload() }}
-          onEditProduct={id => { setRotate(false); open({ kind: 'product', productId: id }) }} />
-      )}
     </Page>
   )
 }

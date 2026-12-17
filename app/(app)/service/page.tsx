@@ -80,9 +80,10 @@ export default function ServicesPage() {
     const perMonth = milesPerMonth(services, fuel)
     const est = estimatedOdometer(vehicle.odometer, services, fuel, perMonth).odo
     const maintenance = categories.filter(c => c.category_type === 'maintenance')
-    const statuses = scheduleStatuses(maintenance, services, est)
-    const unscheduled = maintenance.filter(c => c.interval_miles == null && c.interval_days == null)
     const lives = allTireLives(extras.tires, extras.tireEvents, est)
+    const statuses = scheduleStatuses(maintenance, services, est, lives)
+    const unscheduled = maintenance.filter(c => !statuses.some(s => s.cat.id === c.id))
+    const tireJob = statuses.find(s => s.cat.tracks_tires)
     const worst = worstMounted(lives)
     const tireHealth = setHealth(lives)
     const tireLevel = (l: TireLife): Exclude<ZoneLevel, 'none'> => l.status === 'over' ? 'due' : l.status === 'due' ? 'soon' : 'ok'
@@ -91,7 +92,8 @@ export default function ServicesPage() {
       s.cat.sub_type === 'check' ? (s.isOverdue || s.isDueSoon ? 'soon' : 'ok') : s.isOverdue ? 'due' : s.isDueSoon ? 'soon' : 'ok'
     const zoneItems: (ZoneItem & { zone: ZoneId })[] = [
       ...statuses.map(s => ({ id: s.cat.id, name: s.cat.name, level: level(s), detail: dueText(s), zone: componentOf(s.cat) })),
-      ...(worst ? [{ id: 'tires:life', name: 'Tire life', level: tireLevel(worst), zone: 'tires' as const,
+      // Tire replacement on the schedule already says how the tires are doing.
+      ...(worst && !tireJob ? [{ id: 'tires:life', name: 'Tire life', level: tireLevel(worst), zone: 'tires' as const,
         detail: tireHealth.pctLeft != null ? `${Math.round(tireHealth.pctLeft)}% left on the worst tire` : `${tireHealth.mounted} fitted` }] : []),
     ]
     const set = setView(lives)
@@ -342,7 +344,7 @@ export default function ServicesPage() {
                   <p className="px-4 pt-3 pb-1 type-title-sm text-on-surface-variant">No schedule</p>
                   {d.unscheduled.map(c => (
                     <ListItem key={c.id} dense onClick={() => setCatOpen(c.id)} headline={c.name}
-                      supporting={(() => { const l = services.find(s => s.category_id === c.id); return l ? `Last ${day(l.date, 'MMM d, yyyy')}` : 'Never logged' })()}
+                      supporting={c.tracks_tires ? 'Enter with Tire details' : (() => { const l = services.find(s => s.category_id === c.id); return l ? `Last ${day(l.date, 'MMM d, yyyy')}` : 'Never logged' })()}
                       trailing={<Icon name="chevron_right" size={20} />} />
                   ))}
                 </div>
@@ -422,7 +424,7 @@ export default function ServicesPage() {
 
       {/* Category detail */}
       <Dialog open={Boolean(catObj)} onClose={() => setCatOpen(null)} title={catObj?.name ?? ''} size="md"
-        subtitle={catObj?.interval_miles || catObj?.interval_days ? `Every ${[catObj?.interval_miles ? mi(catObj.interval_miles) : null, catObj?.interval_days ? `${Math.round(catObj.interval_days / 30)} months` : null].filter(Boolean).join(' or ')}` : 'No schedule'}
+        subtitle={catObj?.tracks_tires ? 'When the tires wear out' : catObj?.interval_miles || catObj?.interval_days ? `Every ${[catObj?.interval_miles ? mi(catObj.interval_miles) : null, catObj?.interval_days ? `${Math.round(catObj.interval_days / 30)} months` : null].filter(Boolean).join(' or ')}` : 'No schedule'}
         primary={catObj ? { label: `Log ${catObj.name}`, onClick: () => { const id = catObj.id; setCatOpen(null); open({ kind: 'service', categoryId: id }) } } : undefined}>
         {catObj && (
           <div className="flex flex-col gap-5">

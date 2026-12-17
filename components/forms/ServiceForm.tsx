@@ -12,13 +12,14 @@ import { checkOdometer, odometerProblem } from '@/lib/odometer'
 import { useOdometerPoints } from '@/lib/useOdometerPoints'
 import { planDraw, type LotBalance } from '@/lib/inventory'
 import { fmtQty, guessUnit, UNIT_GROUPS } from '@/lib/units'
-import { TIRE_POSITIONS, planFitting, storedSets, type TirePosition } from '@/lib/tires'
-import { emptyTireDraft, type TireDraft } from '@/lib/recordDraft'
+import { TIRE_POSITIONS, applyRotation, planFitting, rotationOptions, storedSets, type TirePosition } from '@/lib/tires'
+import { NEW_TIRE_MODEL, emptyRotationDraft, emptyTireDraft, type RotationDraft, type TireDraft } from '@/lib/recordDraft'
 import { receiptPath, uploadReceiptFile } from '@/lib/upload'
 import {
   Avatar, Button, Confirm, Dialog, Icon, IconButton, ListItem, ReadoutField, Segmented, SelectField, Skeleton, Tabs, TextArea, TextField,
 } from '@/components/ui/md'
 import TireFitting from './TireFitting'
+import TireRotation from './TireRotation'
 import type { ServiceLog } from '@/lib/types'
 import { newId } from '@/lib/newId'
 
@@ -47,7 +48,7 @@ export default function ServiceForm({ logId, productId, categoryId, onClose, onS
   onSaved: (message: string) => void
 }) {
   const { user } = useAuth()
-  const { vehicle } = useVehicle()
+  const { vehicle, refresh: refreshVehicle } = useVehicle()
   const [ctx, setCtx] = useState<GarageContext | null>(null)
   const [loadError, setLoadError] = useState<string | null>(null)
   const [original, setOriginal] = useState<ServiceLog | null>(null)
@@ -71,6 +72,7 @@ export default function ServiceForm({ logId, productId, categoryId, onClose, onS
   const [legacyReceipt, setLegacyReceipt] = useState<string | null>(null)
   const [dropLegacy, setDropLegacy] = useState(false)
   const [tires, setTires] = useState<TireDraft>(emptyTireDraft())
+  const [rotation, setRotation] = useState<RotationDraft>(emptyRotationDraft())
   const [picker, setPicker] = useState(false)
   const [saving, setSaving] = useState(false)
   const [error, setError] = useState<string | null>(null)
@@ -206,9 +208,22 @@ export default function ServiceForm({ logId, productId, categoryId, onClose, onS
   const allLogIds = jobs.map(logIdOf)
   const odoWarning = odoPoints && odoN ? odometerProblem(odoPoints, date, odoN, allLogIds) : null
   const named = jobs.every(j => nameOf(j))
-  const canSave = Boolean(ctx && date && odoN && named && !odoWarning && !saving)
   const tireJob = jobs.find(j => catOf(j)?.tracks_tires)
   const tiresOn = Boolean(tireJob && !tireJob.logId)
+  // A rotation moves the tires on the car; new tires going on the same visit settle the corners instead.
+  const rotateJob = jobs.find(j => catOf(j)?.rotates_tires)
+  const rotateOn = Boolean(rotateJob && !rotateJob.logId && !tiresOn && ctx?.tireLives.some(l => l.mounted))
+  const tracking = vehicle?.track_tire_positions !== false
+  const rotOptions = useMemo(() => ctx ? rotationOptions(ctx.tireLives, id => (id ? ctx.products.find(p => p.id === id)?.tire_directional ?? null : null)) : null, [ctx])
+  const rotPattern = rotOptions ? rotOptions.patterns.find(p => p.key === (rotation.patternKey || rotOptions.recommended?.key)) ?? null : null
+  const rotMoves = rotateOn && tracking && !rotation.untrack && rotPattern && ctx ? applyRotation(ctx.tireLives, rotPattern) : []
+  // A tire can't move before its last recorded move, or its mileage would scramble.
+  const rotFloor = ctx ? Math.max(0, ...ctx.tireLives.filter(l => l.mounted).map(l => l.fittedOdometer ?? 0)) : 0
+  const rotProblem = !rotateOn || !tracking || rotation.untrack ? null
+    : !rotPattern ? 'Pick the rotation pattern that was used.'
+    : odoN != null && odoN < rotFloor ? `A tire last moved at ${rotFloor.toLocaleString()} mi; a rotation before that would scramble its mileage.`
+    : null
+  const canSave = Boolean(ctx && date && odoN && named && !odoWarning && !rotProblem && !saving)
   const hasFresh = parts.some(p => p.fresh)
   const multi = jobs.length > 1
 
@@ -329,7 +344,8 @@ export default function ServiceForm({ logId, productId, categoryId, onClose, onS
       }
       if (dropLegacy && legacyReceipt) await write(supabase.storage.from('receipts').remove([legacyReceipt])).catch(() => {})
 
-      if (tiresOn && tireJob) await saveTires(logIdOf(tireJob), odoN)
+      if (tiresOn && tireJob) await saveTires(logIdOf(tireJob), odoN, catOf(tireJob)?.id ?? null)
+      if (rotateOn && rotateJob) await saveRotation(logIdOf(rotateJob), odoN)
       if (odoN > vehicle.odometer) await write(supabase.from('vehicles').update({ odometer: odoN }).eq('id', vehicle.id)).catch(() => {})
       const names = jobs.map(nameOf)
       onSaved(logId ? (multi ? 'Services updated' : 'Service updated') : `${names.join(', ')} saved`)
@@ -339,10 +355,11 @@ export default function ServiceForm({ logId, productId, categoryId, onClose, onS
       setSaving(false)
     }
   }
-  async function saveTires(logIdNow: string, odometer: number) {
+  async function saveTires(logIdNow: string, odometer: number, categoryIdNow: string | null) {
     if (!user || !vehicle || !ctx) return
     const td = tires
-    const wants = td.source === 'new' ? Boolean(td.productId) : td.scope === 'all' ? Boolean(td.storedSetKey) : Object.keys(td.storedPicks).length > 0
+    const newModel = td.source === 'new' && (td.productId === NEW_TIRE_MODEL || ctx.tireProducts.length === 0)
+    const wants = td.source === 'new' ? (newModel ? Boolean(td.newName.trim()) : Boolean(td.productId)) : td.scope === 'all' ? Boolean(td.storedSetKey) : Object.keys(td.storedPicks).length > 0
     if (!wants) return
     const corners = (td.scope === 'all' ? [...TIRE_POSITIONS] : td.corners).filter((c): c is TirePosition => (TIRE_POSITIONS as readonly string[]).includes(c))
     const incoming: Partial<Record<TirePosition, string>> = {}
@@ -352,17 +369,48 @@ export default function ServiceForm({ logId, productId, categoryId, onClose, onS
     const plan = planFitting(ctx.tireLives, incoming, td.oldFate)
     const life = num(td.expectedLife)
     const w = async (q: PromiseLike<{ error: { message: string } | null }>) => { const { error: e } = await withRetry(() => write(q), 2, 2500); if (e) throw new Error(`Saving the tires: ${e.message}`) }
+    // The tire model: typed in here, or picked. Expected life lives on the model.
+    let productIdNow = td.productId
+    if (td.source === 'new' && newModel) {
+      productIdNow = key('tire:product')
+      const { data: types } = await read(supabase.from('product_types').select('id,name').eq('user_id', user.id))
+      let typeId = ((types ?? []) as { id: string; name: string }[]).find(t => /^\s*(tires?|tyres?)\s*$/i.test(t.name))?.id ?? null
+      if (!typeId) {
+        typeId = key('tire:type')
+        await w(supabase.from('product_types').upsert({ id: typeId, user_id: user.id, name: 'Tires' }))
+      }
+      await w(supabase.from('products').upsert({ id: productIdNow, user_id: user.id, vehicle_id: null, name: td.newName.trim(), brand: td.newBrand.trim() || null, unit: 'each', product_type_id: typeId, tire_life_miles: life }))
+    } else if (td.source === 'new' && life != null && ctx.products.find(p => p.id === productIdNow)?.tire_life_miles == null) {
+      await w(supabase.from('products').update({ tire_life_miles: life }).eq('id', productIdNow))
+    }
+    if (td.source === 'new' && categoryIdNow && !ctx.links.some(l => l.product_id === productIdNow && l.category_id === categoryIdNow)) {
+      await write(supabase.from('product_category_links').upsert({ product_id: productIdNow, category_id: categoryIdNow })).catch(() => {})
+    }
     for (const m of plan.mounts) {
       let tireId = m.tireId
       if (!tireId) {
         tireId = key(`tire:new:${m.position}`)
-        await w(supabase.from('tires').upsert({ id: tireId, user_id: user.id, product_id: td.productId, expected_life_miles: life, purchased_date: date }))
+        await w(supabase.from('tires').upsert({ id: tireId, user_id: user.id, product_id: productIdNow, expected_life_miles: life, purchased_date: date }))
       }
       await w(supabase.from('tire_events').upsert({ id: key(`tire:on:${m.position}`), user_id: user.id, vehicle_id: vehicle.id, tire_id: tireId, log_id: logIdNow, position: m.position, odometer, date }))
     }
     for (const o of plan.offs) {
       await w(supabase.from('tire_events').upsert({ id: key(`tire:off:${o.tireId}`), user_id: user.id, vehicle_id: vehicle.id, tire_id: o.tireId, log_id: logIdNow, position: null, odometer, date }))
       if (o.fate === 'scrapped') await w(supabase.from('tires').update({ retired_date: date, retired_reason: 'Replaced' }).eq('id', o.tireId))
+    }
+  }
+
+  async function saveRotation(logIdNow: string, odometer: number) {
+    if (!user || !vehicle) return
+    const w = async (q: PromiseLike<{ error: { message: string } | null }>) => { const { error: e } = await withRetry(() => write(q), 2, 2500); if (e) throw new Error(`Saving the rotation: ${e.message}`) }
+    if (tracking && rotation.untrack) {
+      // Mileage never depended on corners, so stopping loses nothing it counts.
+      await w(supabase.from('vehicles').update({ track_tire_positions: false }).eq('id', vehicle.id))
+      await refreshVehicle()
+      return
+    }
+    for (const m of rotMoves) {
+      await w(supabase.from('tire_events').upsert({ id: key(`tire:rot:${m.tireId}`), user_id: user.id, vehicle_id: vehicle.id, tire_id: m.tireId, log_id: logIdNow, position: m.to, odometer, date }))
     }
   }
 
@@ -541,9 +589,16 @@ export default function ServiceForm({ logId, productId, categoryId, onClose, onS
             </section>
 
             {tiresOn && (
-              <TireFitting draft={tires} onChange={p => setTires(t => ({ ...t, ...p }))} lives={ctx.tireLives} products={ctx.tireProducts} />
+              <TireFitting draft={tires} onChange={p => setTires(t => ({ ...t, ...p }))} lives={ctx.tireLives} products={ctx.tireProducts}
+                lifeOf={id => ctx.products.find(p => p.id === id)?.tire_life_miles ?? null} />
             )}
-            {tireJob?.logId && <p className="type-body text-on-surface-variant">Tire positions from this service are edited in Stock → Tires.</p>}
+            {rotateOn && rotOptions && (
+              <TireRotation draft={rotation} onChange={p => setRotation(r => ({ ...r, ...p }))} options={rotOptions} pattern={rotPattern} moves={rotMoves}
+                lives={ctx.tireLives} tracking={tracking} productName={id => { const p = ctx.products.find(x => x.id === id); return p ? productLabel(p) : 'Tire' }} />
+            )}
+            {rotProblem && odoN != null && <p className="type-body text-error">{rotProblem}</p>}
+            {rotateJob && !rotateJob.logId && !rotateOn && !tiresOn && <p className="type-body text-on-surface-variant">No tires are recorded on the car, so there’s nothing to move. Log a Tire Replacement to start tracking them.</p>}
+            {(tireJob?.logId || rotateJob?.logId) && <p className="type-body text-on-surface-variant">Tire moves saved with this service stay as they were.</p>}
 
             <TextArea label="Notes" rows={2} value={notes} onChange={e => setNotes(e.target.value)} />
 

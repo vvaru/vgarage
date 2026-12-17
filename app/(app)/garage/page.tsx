@@ -12,9 +12,10 @@ import { dueText, estimatedOdometer, milesPerMonth, scheduleStatuses } from '@/l
 import {
   Avatar, Button, Card, Confirm, EmptyState, IconButton, Pill, Progress, Skeleton, useSnackbar,
 } from '@/components/ui/md'
+import { allTireLives, type Tire, type TireEvent } from '@/lib/tires'
 import type { FuelLog, ServiceCategory, ServiceLog, Vehicle } from '@/lib/types'
 
-interface Rows { cats: ServiceCategory[]; services: ServiceLog[]; fuel: FuelLog[] }
+interface Rows { cats: ServiceCategory[]; services: ServiceLog[]; fuel: FuelLog[]; tires: Tire[]; tireEvents: TireEvent[] }
 
 export default function CarsPage() {
   const { user } = useAuth()
@@ -39,10 +40,15 @@ export default function CarsPage() {
       read(supabase.from('service_categories').select('*').in('vehicle_id', list)),
       read(supabase.from('service_logs').select('*').in('vehicle_id', list).order('date', { ascending: false })),
       read(supabase.from('fuel_logs').select('*').in('vehicle_id', list)),
-    ]).then(([cats, services, fuel]) => {
+      read(supabase.from('tire_events').select('*').in('vehicle_id', list)),
+      read(supabase.from('tires').select('*')),
+    ]).then(([cats, services, fuel, events, tires]) => {
       if (!live) return
       if (cats.error ?? services.error ?? fuel.error) throw new Error((cats.error ?? services.error ?? fuel.error)!.message)
-      setRows({ cats: (cats.data ?? []) as ServiceCategory[], services: (services.data ?? []) as ServiceLog[], fuel: (fuel.data ?? []) as FuelLog[] })
+      setRows({
+        cats: (cats.data ?? []) as ServiceCategory[], services: (services.data ?? []) as ServiceLog[], fuel: (fuel.data ?? []) as FuelLog[],
+        tires: (tires.data ?? []) as Tire[], tireEvents: (events.data ?? []) as TireEvent[],
+      })
       setLoadError(null)
     }).catch(e => { if (live) setLoadError(e instanceof Error ? e.message : 'Couldn’t load your cars.') })
     return () => { live = false }
@@ -98,7 +104,7 @@ export default function CarsPage() {
             const cats = rows.cats.filter(c => c.vehicle_id === v.id && c.is_visible !== false)
             const perMonth = milesPerMonth(services, fuel)
             const { odo } = estimatedOdometer(v.odometer, services, fuel, perMonth)
-            const statuses = scheduleStatuses(cats, services, odo)
+            const statuses = scheduleStatuses(cats, services, odo, allTireLives(rows.tires, rows.tireEvents.filter(e => e.vehicle_id === v.id), odo))
             const overdue = statuses.filter(s => s.isOverdue)
             const soon = statuses.filter(s => s.isDueSoon)
             const onTrack = statuses.length ? (statuses.length - overdue.length) / statuses.length : 1

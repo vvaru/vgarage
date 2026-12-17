@@ -25,6 +25,7 @@ export default function ProductForm({ productId, onClose, onSaved }: { productId
   const [brand, setBrand] = useState('')
   const [typeName, setTypeName] = useState('')
   const [directional, setDirectional] = useState<'yes' | 'no' | 'unknown'>('unknown')
+  const [lifeMiles, setLifeMiles] = useState('')
   const [unit, setUnit] = useState('')
   const [factor, setFactor] = useState('')
   const [notes, setNotes] = useState('')
@@ -49,6 +50,7 @@ export default function ProductForm({ productId, onClose, onSaved }: { productId
         setName(p.name); setBrand(p.brand ?? ''); setNotes(p.notes ?? ''); setUnit(p.unit ?? 'each')
         setTypeName(rows.types.find(x => x.id === p.product_type_id)?.name ?? '')
         setDirectional(p.tire_directional === true ? 'yes' : p.tire_directional === false ? 'no' : 'unknown')
+        setLifeMiles(p.tire_life_miles != null ? String(p.tire_life_miles) : '')
         setUsedFor(g.links.filter(x => x.product_id === p.id).map(x => x.category_id))
         const ls = rows.productLinks.filter(x => x.product_id === p.id)
         if (ls.length) setLinks(ls.map(x => ({ label: x.label, url: x.url })))
@@ -61,7 +63,8 @@ export default function ProductForm({ productId, onClose, onSaved }: { productId
   const stock = productId ? ctx?.stock.get(productId) : undefined
   const effUnit = unit || guessUnit(name)
   const unitChanged = Boolean(original && (original.unit ?? 'each') !== effUnit)
-  const isTire = /\b(tires?|tyres?)\b/i.test(typeName) || /\b(tires?|tyres?)\b/i.test(name)
+  // Typed or named as a tire, or already used as one (e.g. "CrossClimate2" fitted in a tire job).
+  const isTire = /\b(tires?|tyres?)\b/i.test(typeName) || /\b(tires?|tyres?)\b/i.test(name) || Boolean(productId && ctx?.tireProducts.some(t => t.id === productId))
   const hasHistory = Boolean(stock && (stock.lots.length > 0 || stock.allocations.length > 0))
   const valid = name.trim() && (!unitChanged || parseFloat(factor) > 0)
   const categories = useMemo(() => (ctx?.categories ?? []).filter(c => c.is_visible !== false), [ctx])
@@ -90,6 +93,7 @@ export default function ProductForm({ productId, onClose, onSaved }: { productId
         user_id: user.id, vehicle_id: null, name: name.trim(), brand: brand.trim() || null, unit: effUnit,
         product_type_id: typeId, notes: notes.trim() || null,
         tire_directional: isTire && directional !== 'unknown' ? directional === 'yes' : null,
+        tire_life_miles: isTire && parseInt(lifeMiles) > 0 ? parseInt(lifeMiles) : null,
       }
       if (productId) await w(supabase.from('products').update(payload).eq('id', id), 'Saving the product')
       else await w(supabase.from('products').upsert({ id, ...payload }), 'Saving the product')
@@ -147,6 +151,8 @@ export default function ProductForm({ productId, onClose, onSaved }: { productId
                 <Segmented value={directional} onChange={setDirectional} label="Directional tread"
                   options={[{ value: 'yes', label: 'Yes' }, { value: 'no', label: 'No' }, { value: 'unknown', label: 'Not sure' }]} />
                 <span className="type-body-sm text-on-surface-variant">Directional tires only rotate front↔back on the same side; rotation suggestions follow this.</span>
+                <TextField label="Expected life" suffix="mi" type="number" inputMode="numeric" className="mt-2" value={lifeMiles} onChange={e => setLifeMiles(e.target.value)}
+                  helper="The treadwear warranty. Fills in when these tires are fitted, and decides when they’re due." />
               </div>
             )}
             <div className="grid grid-cols-2 gap-3">

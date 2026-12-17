@@ -2,15 +2,17 @@
 
 import { Chip, Icon, SelectField, TextField } from '@/components/ui/md'
 import { POSITION_LABELS, TIRE_POSITIONS, mountedByPosition, storedSets, type TireLife, type TirePosition } from '@/lib/tires'
-import type { TireDraft } from '@/lib/recordDraft'
+import { NEW_TIRE_MODEL, type TireDraft } from '@/lib/recordDraft'
 
 // A tire fitting, asked the way it happens: a whole set unless one got damaged,
 // new rubber or a set out of storage, and what became of whatever came off.
-export default function TireFitting({ draft: td, onChange, lives, products }: {
+// Expected life belongs to the tire model; it fills in from there.
+export default function TireFitting({ draft: td, onChange, lives, products, lifeOf }: {
   draft: TireDraft
   onChange: (p: Partial<TireDraft>) => void
   lives: TireLife[]
   products: { id: string; name: string }[]
+  lifeOf: (productId: string) => number | null
 }) {
   const sets = storedSets(lives)
   const stored = lives.filter(l => !l.mounted && !l.retired)
@@ -18,7 +20,13 @@ export default function TireFitting({ draft: td, onChange, lives, products }: {
   const corners = (td.scope === 'all' ? [...TIRE_POSITIONS] : td.corners) as TirePosition[]
   const displacing = corners.filter(c => onCar.has(c)).length
   const nameOf = (productId: string | null) => (productId && products.find(p => p.id === productId)?.name) || 'Tires'
-  const productName = products.find(p => p.id === td.productId)?.name
+  const newModel = td.productId === NEW_TIRE_MODEL || products.length === 0
+  const productName = newModel ? [td.newBrand.trim(), td.newName.trim()].filter(Boolean).join(' ') : products.find(p => p.id === td.productId)?.name
+  const pick = (id: string) => {
+    const life = id && id !== NEW_TIRE_MODEL ? lifeOf(id) : null
+    onChange({ productId: id, expectedLife: life != null ? String(life) : '' })
+  }
+  const modelLife = !newModel && td.productId ? lifeOf(td.productId) : null
 
   return (
     <section className="flex flex-col gap-4 rounded-2xl bg-primary-container/40 p-4">
@@ -48,17 +56,27 @@ export default function TireFitting({ draft: td, onChange, lives, products }: {
         </div>
       </div>
 
-      {td.source === 'new' && (products.length === 0 ? (
-        <p className="type-body-sm text-on-surface-variant">No tire products yet. Add the tires as a product receipt first (a product “used for” a tire category counts).</p>
-      ) : (
+      {td.source === 'new' && (
         <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
-          <SelectField label="Tire" value={td.productId} onChange={e => onChange({ productId: e.target.value })}>
-            <option value="">Pick the tire…</option>
-            {products.map(p => <option key={p.id} value={p.id}>{p.name}</option>)}
-          </SelectField>
-          <TextField label="Expected life" suffix="mi" type="number" inputMode="numeric" value={td.expectedLife} onChange={e => onChange({ expectedLife: e.target.value })} />
+          {products.length > 0 && (
+            <SelectField label="Tire" className="sm:col-span-2" value={td.productId} onChange={e => pick(e.target.value)}>
+              <option value="">Pick the tire…</option>
+              {products.map(p => <option key={p.id} value={p.id}>{p.name}</option>)}
+              <option value={NEW_TIRE_MODEL}>New tire model…</option>
+            </SelectField>
+          )}
+          {newModel && (
+            <>
+              <TextField label="Brand" placeholder="e.g. Michelin" value={td.newBrand} onChange={e => onChange({ newBrand: e.target.value })} />
+              <TextField label="Model and size" placeholder="e.g. CrossClimate2 225/45R17" value={td.newName} onChange={e => onChange({ newName: e.target.value })} />
+            </>
+          )}
+          <TextField label="Expected life" suffix="mi" type="number" inputMode="numeric" className="sm:col-span-2" value={td.expectedLife} onChange={e => onChange({ expectedLife: e.target.value })}
+            helper={newModel ? 'The treadwear warranty. Saved on the tire model.'
+              : modelLife != null ? (String(modelLife) === td.expectedLife.trim() ? 'From the tire model' : 'Just for these tires; the model keeps its own')
+              : td.productId ? 'The treadwear warranty. Saved on the tire model.' : undefined} />
         </div>
-      ))}
+      )}
 
       {td.source === 'storage' && td.scope === 'all' && (
         <SelectField label="Set from storage" value={td.storedSetKey} onChange={e => onChange({ storedSetKey: e.target.value })}>

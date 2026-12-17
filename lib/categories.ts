@@ -3,18 +3,40 @@
 import { supabase } from '@/lib/supabase'
 import { read, step } from '@/lib/recover'
 import { componentOf } from '@/lib/carZones'
+import { newId } from '@/lib/newId'
 import type { GlobalCategory, ServiceCategory } from '@/lib/types'
 
+type Template = Pick<GlobalCategory, 'name' | 'interval_miles' | 'interval_days' | 'sub_type' | 'tracks_tires' | 'rotates_tires'>
+
 // Used only when the catalog itself is empty, so a new car still has a schedule.
-const DEFAULTS: { name: string; interval_miles: number; interval_days: number }[] = [
+const DEFAULTS: Template[] = [
   { name: 'Oil Change', interval_miles: 5000, interval_days: 180 },
   { name: 'CVT Fluid', interval_miles: 30000, interval_days: 1095 },
   { name: 'Spark Plugs', interval_miles: 60000, interval_days: 2190 },
-  { name: 'Tire Rotation', interval_miles: 5000, interval_days: 180 },
-  { name: 'Brake Inspection', interval_miles: 20000, interval_days: 730 },
+  { name: 'Tire Rotation', interval_miles: 5000, interval_days: 180, rotates_tires: true },
+  { name: 'Tire Replacement', interval_miles: null, interval_days: null, tracks_tires: true },
+  { name: 'Brake Inspection', interval_miles: 20000, interval_days: 730, sub_type: 'check' },
   { name: 'Air Filter', interval_miles: 20000, interval_days: 730 },
   { name: 'Cabin Filter', interval_miles: 15000, interval_days: 540 },
 ]
+
+/**
+ * A car's copy of a catalog entry. Tire jobs are built in: their behaviour comes
+ * with the entry, and tire replacement has no interval (the tires decide).
+ */
+const fromTemplate = (g: Template, userId: string, vehicleId: string) => ({
+  user_id: userId,
+  vehicle_id: vehicleId,
+  name: g.name,
+  category_type: 'maintenance' as const,
+  sub_type: g.sub_type ?? (/check|inspection/i.test(g.name) ? 'check' : 'service'),
+  interval_miles: g.tracks_tires ? null : g.interval_miles,
+  interval_days: g.tracks_tires ? null : g.interval_days,
+  tracks_tires: Boolean(g.tracks_tires),
+  rotates_tires: Boolean(g.rotates_tires),
+  component: componentOf({ name: g.name }),
+  is_visible: true,
+})
 
 const sameName = (a: string, b: string) => a.trim().toLowerCase() === b.trim().toLowerCase()
 
@@ -50,15 +72,9 @@ export function intervalText(c: { interval_miles: number | null; interval_days: 
 export async function addFromCatalog(entries: GlobalCategory[], userId: string, vehicleId: string): Promise<void> {
   if (!entries.length) return
   await step(() => supabase.from('service_categories').insert(entries.map(g => ({
-    user_id: userId,
-    vehicle_id: vehicleId,
-    name: g.name,
+    ...fromTemplate(g, userId, vehicleId),
     category_type: g.category_type,
-    interval_miles: g.interval_miles,
-    interval_days: g.interval_days,
-    component: componentOf({ name: g.name }),
     global_category_id: g.id,
-    is_visible: true,
   }))))
 }
 
@@ -81,14 +97,7 @@ export async function seedCar(userId: string, vehicleId: string): Promise<number
   }
   const missing = DEFAULTS.filter(d => !mine.some(c => sameName(c.name, d.name)))
   if (missing.length) {
-    await step(() => supabase.from('service_categories').insert(missing.map(d => ({
-      user_id: userId,
-      vehicle_id: vehicleId,
-      category_type: 'maintenance',
-      component: componentOf({ name: d.name }),
-      is_visible: true,
-      ...d,
-    }))))
+    await step(() => supabase.from('service_categories').insert(missing.map(d => fromTemplate(d, userId, vehicleId))))
   }
   return mine.length + missing.length
 }
@@ -105,4 +114,25 @@ export async function mergeCategory(dup: ServiceCategory, primary: ServiceCatego
   const move = (dupLinks ?? []).filter(l => !have.has(l.product_id as string))
   if (move.length) await step(() => supabase.from('product_category_links').insert(move.map(l => ({ product_id: l.product_id, category_id: primary.id }))))
   await step(() => supabase.from('service_categories').delete().eq('id', dup.id))
+}
+
+/**
+ * The car's built-in tire job ('fit' = Tire Replacement, 'rotate' = Tire Rotation),
+ * added from the catalog first if the car doesn't have it yet. Returns its id.
+ */
+export async function ensureTireCategory(kind: 'fit' | 'rotate', userId: string, vehicleId: string): Promise<string> {
+  const flag = kind === 'fit' ? 'tracks_tires' : 'rotates_tires'
+  const find = async () => {
+    const { data, error } = await read(supabase.from('service_categories').select('id').eq('vehicle_id', vehicleId).eq(flag, true).limit(1))
+    if (error) throw new Error(error.message)
+    return (data?.[0] as { id: string } | undefined)?.id ?? null
+  }
+  const have = await find()
+  if (have) return have
+  const { data: catalog } = await read(supabase.from('global_categories').select('*').eq(flag, true).eq('is_active', true).limit(1))
+  const entry = (catalog?.[0] as GlobalCategory | undefined) ?? null
+  const template = entry ?? DEFAULTS.find(d => d[flag])!
+  const id = newId()
+  await step(() => supabase.from('service_categories').upsert({ id, ...fromTemplate(template, userId, vehicleId), global_category_id: entry?.id ?? null }))
+  return id
 }

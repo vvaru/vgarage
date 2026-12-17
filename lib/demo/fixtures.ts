@@ -73,7 +73,7 @@ export function buildDemoData(): Record<string, Row[]> {
   const service_categories: Row[] = catDefs.map(([name, mi, days, comp, tires], i) => ({
     id: id('cat', i + 1), user_id: UID, vehicle_id: VID, name, category_type: 'maintenance', sub_type: null,
     interval_miles: mi, interval_days: days, global_category_id: id('gcat', i + 1), is_visible: true,
-    tracks_tires: Boolean(tires), component: comp, created_at: '2024-09-01T00:00:00Z',
+    tracks_tires: Boolean(tires), rotates_tires: name === 'Tire Rotation', component: comp, created_at: '2024-09-01T00:00:00Z',
   }))
   const catId = (name: string) => service_categories.find(c => c.name === name)!.id as string
 
@@ -87,7 +87,7 @@ export function buildDemoData(): Record<string, Row[]> {
   ]
   const products: Row[] = prodDefs.map(([name, brand, unit], i) => ({
     id: id('prod', i + 1), user_id: UID, vehicle_id: null, name, brand, unit, notes: null,
-    product_type_id: null, tire_directional: name.startsWith('CrossClimate') ? true : null, created_at: '2024-09-01T00:00:00Z',
+    product_type_id: null, tire_directional: name.startsWith('CrossClimate') ? true : null, tire_life_miles: name.startsWith('CrossClimate') ? 60000 : null, created_at: '2024-09-01T00:00:00Z',
   }))
   const pid = (name: string) => products.find(p => p.name === name)!.id as string
   const product_category_links: Row[] = prodDefs.filter(p => p[3]).map(p => ({ product_id: pid(p[0]), category_id: catId(p[3]!) }))
@@ -174,7 +174,7 @@ export function buildDemoData(): Record<string, Row[]> {
 
   service_logs.sort((a, b) => String(b.date).localeCompare(String(a.date)))
 
-  const global_categories: Row[] = catDefs.map(([name, mi, days], i) => ({ id: id('gcat', i + 1), name, category_type: 'maintenance', interval_miles: mi, interval_days: days, is_active: true, created_by: UID, created_at: '2024-08-01T00:00:00Z' }))
+  const global_categories: Row[] = catDefs.map(([name, mi, days, , tires], i) => ({ id: id('gcat', i + 1), name, category_type: 'maintenance', interval_miles: mi, interval_days: days, sub_type: /inspection/i.test(name) ? 'check' : 'service', tracks_tires: Boolean(tires), rotates_tires: name === 'Tire Rotation', is_active: true, created_by: UID, created_at: '2024-08-01T00:00:00Z' }))
   global_categories.push({ id: 'gcat-0100', name: 'Coolant', category_type: 'maintenance', interval_miles: 100000, interval_days: 3650, is_active: true, created_by: UID, created_at: '2026-10-01T00:00:00Z' })
 
   return {

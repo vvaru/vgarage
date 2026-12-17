@@ -24,7 +24,8 @@ export interface ServiceCategory {
   interval_days: number | null
   global_category_id?: string | null
   is_visible?: boolean
-  tracks_tires?: boolean   // logging this category asks which tires were fitted
+  tracks_tires?: boolean   // built-in tire job: logging it asks which tires were fitted; due from tire life
+  rotates_tires?: boolean  // built-in tire job: logging it asks how the tires moved
   component?: string | null // major component of the car, see lib/carZones.ts
   created_at: string
 }
@@ -43,6 +44,9 @@ export interface GlobalCategory {
   category_type: 'maintenance' | 'repair'
   interval_miles: number | null
   interval_days: number | null
+  sub_type?: 'service' | 'check' | null
+  tracks_tires?: boolean
+  rotates_tires?: boolean
   is_active: boolean
   created_by: string | null
   created_at: string
@@ -116,6 +120,7 @@ export interface Product {
   unit?: string            // inventory unit (gal, qt, each…); added with the inventory feature
   product_type_id?: string | null   // what it IS, e.g. "Transmission Fluid"
   tire_directional?: boolean | null // tires only: true / false / null = never said
+  tire_life_miles?: number | null   // tires only: expected tread life (the treadwear warranty)
   archived_at?: string | null       // hidden from lists and pickers, history kept
   created_at: string
 }

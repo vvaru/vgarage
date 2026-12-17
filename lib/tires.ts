@@ -187,6 +187,20 @@ export function worstMounted(lives: TireLife[]): TireLife | null {
   return [...mounted].sort((a, b) => rank[b.status] - rank[a.status] || (b.pctUsed ?? -1) - (a.pctUsed ?? -1))[0]
 }
 
+/**
+ * When the tires on the car are due for replacement, from each tire's own expected
+ * life (not a category interval: the tire you buy decides that). Null when no
+ * mounted tire has an expected life, so nothing is made up.
+ */
+export function tireDue(lives: TireLife[]): { milesLeft: number; used: number; isOverdue: boolean; isDueSoon: boolean } | null {
+  const known = lives.filter(l => l.mounted && l.remaining != null && l.pctUsed != null)
+  if (!known.length) return null
+  const milesLeft = Math.min(...known.map(l => l.remaining as number))
+  const used = Math.max(...known.map(l => l.pctUsed as number)) / 100
+  const isOverdue = used >= 1
+  return { milesLeft, used: Math.min(1, used), isOverdue, isDueSoon: !isOverdue && used >= WEAR_BANDS.due }
+}
+
 export interface SetHealth {
   pctLeft: number | null
   status: TireStatus | 'empty'
@@ -299,17 +313,6 @@ export function rotationOptions(
   // Every tire can cross. X works regardless of drivetrain, which the app doesn't know.
   const x = ROTATION_PATTERNS.find(p => p.key === 'x-pattern')!
   return { known: 'non-directional', patterns: ROTATION_PATTERNS, recommended: x, unknownProductIds }
-}
-
-/**
- * A rotation dated before a tire's last recorded move would reorder its history
- * and corrupt its mileage, so it's refused rather than saved.
- */
-export function rotationOdometerFloor(lives: TireLife[], events: TireEvent[]): number {
-  const mountedIds = new Set(lives.filter(l => l.mounted).map(l => l.tire.id))
-  return events
-    .filter(e => mountedIds.has(e.tire_id))
-    .reduce((max, e) => Math.max(max, e.odometer), 0)
 }
 
 /** Where each mounted tire ends up under a pattern. Corners with no tire are skipped. */

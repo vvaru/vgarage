@@ -14,6 +14,7 @@ import {
 import { WeeklyMilesChart, MonthlySpendChart, Legend } from '@/components/charts/TrendCharts'
 import { useCarData } from '@/lib/useCarData'
 import { milesPerMonth, estimatedOdometer, scheduleStatuses, dueText, upcomingCosts } from '@/lib/schedule'
+import { allTireLives } from '@/lib/tires'
 import { mileageSeries, drivingSummary, spendSummary, insights, pctChange } from '@/lib/trends'
 import { buildPoints, totalSavings, forecastMonth, rollingCostPerMile } from '@/lib/fuelAnalytics'
 
@@ -29,7 +30,7 @@ export default function HomePage() {
   const { vehicle, refresh } = useVehicle()
   const { open } = useForms()
   const snack = useSnackbar()
-  const { categories, services, fuel, catalog, loading } = useCarData(vehicle?.id)
+  const { categories, services, fuel, catalog, tires, tireEvents, loading } = useCarData(vehicle?.id)
   const [period, setPeriod] = useState<(typeof PERIODS)[number]['value']>('3')
   const [odoOpen, setOdoOpen] = useState(false)
   const [newOdo, setNewOdo] = useState('')
@@ -39,7 +40,7 @@ export default function HomePage() {
     if (!vehicle) return null
     const perMonth = milesPerMonth(services, fuel)
     const est = estimatedOdometer(vehicle.odometer, services, fuel, perMonth)
-    const statuses = scheduleStatuses(categories.filter(c => c.category_type === 'maintenance'), services, est.odo)
+    const statuses = scheduleStatuses(categories.filter(c => c.category_type === 'maintenance'), services, est.odo, allTireLives(tires, tireEvents, est.odo))
     const series = mileageSeries(fuel, services)
     const driving = series ? drivingSummary(series) : null
     const spend = spendSummary(fuel, services)
@@ -57,7 +58,7 @@ export default function HomePage() {
       firstFuel: fuel.length ? fuel[fuel.length - 1].date : null,
       insightList: insights(driving, spend, mpgRecent, mpgBefore),
     }
-  }, [vehicle, categories, services, fuel])
+  }, [vehicle, categories, services, fuel, tires, tireEvents])
 
   if (!vehicle || !derived) return null
   const { est, statuses, driving, spend } = derived

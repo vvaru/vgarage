@@ -238,7 +238,7 @@ function CatalogDialog({ entry, onClose, onToggle, onSaved }: {
 
   async function save() {
     setSaving(true); setError(null)
-    const payload = { name: name.trim(), interval_miles: int(miles), interval_days: int(days) }
+    const payload = { name: name.trim(), interval_miles: entry?.tracks_tires ? null : int(miles), interval_days: entry?.tracks_tires ? null : int(days) }
     const res = await runSave(async () => {
       if (entry) await step(() => supabase.from('global_categories').update(payload).eq('id', entry.id))
       else await step(() => supabase.from('global_categories').insert({ ...payload, category_type: 'maintenance', is_active: true }))
@@ -253,10 +253,12 @@ function CatalogDialog({ entry, onClose, onToggle, onSaved }: {
       primary={{ label: 'Save', onClick: save, disabled: !name.trim() || saving, loading: saving }}>
       <div className="flex flex-col gap-5">
         <TextField label="Name" placeholder="e.g. Engine air filter" value={name} onChange={e => setName(e.target.value)} />
-        <div className="grid grid-cols-2 gap-3">
-          <TextField label="Every" suffix="mi" type="number" inputMode="numeric" value={miles} onChange={e => setMiles(e.target.value)} />
-          <TextField label="or every" suffix="days" type="number" inputMode="numeric" value={days} onChange={e => setDays(e.target.value)} />
-        </div>
+        {entry?.tracks_tires ? <p className="type-body text-on-surface-variant">Enter with Tire details</p> : (
+          <div className="grid grid-cols-2 gap-3">
+            <TextField label="Every" suffix="mi" type="number" inputMode="numeric" value={miles} onChange={e => setMiles(e.target.value)} />
+            <TextField label="or every" suffix="days" type="number" inputMode="numeric" value={days} onChange={e => setDays(e.target.value)} />
+          </div>
+        )}
         <p className="type-body-sm text-on-surface-variant">Users see this as “new in the catalog”, or as a change they can accept or keep their own.</p>
         {error && <p role="alert" className="type-body text-error">{error}</p>}
         {onToggle && <Button variant="text" className="self-start -ml-2" onClick={onToggle}>{entry?.is_active ? 'Stop offering this' : 'Offer this again'}</Button>}

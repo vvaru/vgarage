@@ -2,6 +2,7 @@
 // probably is today, what's due, and what the next few months will cost.
 import { addMonths, differenceInDays, format, parseISO } from 'date-fns'
 import type { FuelLog, ServiceCategory, ServiceCategoryProduct, ServiceLog } from '@/lib/types'
+import { tireDue, type TireLife } from '@/lib/tires'
 
 export interface CategoryStatus {
   cat: ServiceCategory
@@ -61,10 +62,28 @@ export function categoryStatus(cat: ServiceCategory, logs: ServiceLog[], current
   return { cat, lastLog: last, lastOdo, lastDate, nextOdo, nextDate, milesLeft, daysLeft, isOverdue, isDueSoon, used: isOverdue ? 1 : used }
 }
 
-export function scheduleStatuses(categories: ServiceCategory[], logs: ServiceLog[], currentOdo: number): CategoryStatus[] {
+/** Tire replacement is due when the tires on the car wear out, not on an interval. */
+function tireStatus(cat: ServiceCategory, logs: ServiceLog[], currentOdo: number, lives: TireLife[]): CategoryStatus | null {
+  const due = tireDue(lives)
+  if (!due) return null
+  const last = logs.filter(l => l.category_id === cat.id && l.odometer > 0).sort((a, b) => b.odometer - a.odometer)[0] ?? null
+  return {
+    cat, lastLog: last, lastOdo: last?.odometer ?? null, lastDate: last?.date ?? null,
+    nextOdo: currentOdo + due.milesLeft, nextDate: null, milesLeft: due.milesLeft, daysLeft: null,
+    isOverdue: due.isOverdue, isDueSoon: due.isDueSoon, used: due.used,
+  }
+}
+
+/**
+ * Every category with a schedule, most urgent first. A tire-replacement category
+ * takes its due point from the tires on the car (`lives`); without them it has none.
+ */
+export function scheduleStatuses(categories: ServiceCategory[], logs: ServiceLog[], currentOdo: number, lives: TireLife[] = []): CategoryStatus[] {
   return categories
-    .filter(c => c.interval_miles != null || c.interval_days != null)
-    .map(c => categoryStatus(c, logs, currentOdo))
+    .map(c => c.tracks_tires
+      ? tireStatus(c, logs, currentOdo, lives)
+      : c.interval_miles != null || c.interval_days != null ? categoryStatus(c, logs, currentOdo) : null)
+    .filter((s): s is CategoryStatus => s != null)
     .sort((a, b) => Number(b.isOverdue) - Number(a.isOverdue) || Number(b.isDueSoon) - Number(a.isDueSoon) || b.used - a.used)
 }
 

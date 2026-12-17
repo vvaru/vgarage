@@ -130,12 +130,12 @@ export default function CategoriesPage() {
   const row = (c: ServiceCategory) => {
     const count = data!.links.filter(l => l.category_id === c.id).length
     const supporting = [
-      intervalText(c) ?? (c.category_type === 'repair' ? 'As needed' : 'No reminder'),
+      c.tracks_tires ? 'When the tires wear out' : intervalText(c) ?? (c.category_type === 'repair' ? 'As needed' : 'No reminder'),
       count ? `${count} product${count === 1 ? '' : 's'}` : null,
     ].filter(Boolean).join(' · ')
     return (
       <ListItem key={c.id} onClick={() => setEditing(c)} headline={c.name} supporting={supporting}
-        leading={<Avatar icon={c.tracks_tires ? 'tire_repair' : c.category_type === 'repair' ? 'car_repair' : c.sub_type === 'check' ? 'check_circle' : 'build'} tone="secondary" />}
+        leading={<Avatar icon={c.tracks_tires ? 'tire_repair' : c.rotates_tires ? 'rotate_right' : c.category_type === 'repair' ? 'car_repair' : c.sub_type === 'check' ? 'check_circle' : 'build'} tone="secondary" />}
         trailing={duplicateIds.has(c.id)
           ? <Pill tone="due">Duplicate</Pill>
           : c.is_visible === false ? <Pill>Hidden</Pill>
@@ -259,7 +259,8 @@ function CategoryDialog({ category, data, userId, vehicleId, onClose, onSaved, o
   const [miles, setMiles] = useState(category?.interval_miles != null ? String(category.interval_miles) : '')
   const [days, setDays] = useState(category?.interval_days != null ? String(category.interval_days) : '')
   const [zone, setZone] = useState(category?.component ?? '')
-  const [tires, setTires] = useState(Boolean(category?.tracks_tires))
+  // Tire jobs are built in (they come from the catalog); their behaviour isn't edited here.
+  const tireFit = Boolean(category?.tracks_tires)
   const [saving, setSaving] = useState(false)
   const [error, setError] = useState<string | null>(null)
   const [confirmDelete, setConfirmDelete] = useState(false)
@@ -274,9 +275,8 @@ function CategoryDialog({ category, data, userId, vehicleId, onClose, onSaved, o
     const fields = {
       name: name.trim(),
       sub_type: type === 'maintenance' ? subType : null,
-      interval_miles: int(miles),
-      interval_days: int(days),
-      tracks_tires: tires,
+      interval_miles: tireFit ? null : int(miles),
+      interval_days: tireFit ? null : int(days),
       component: zone || zoneFor(name) || 'general',
     }
     const res = await runSave(async () => {
@@ -338,25 +338,22 @@ function CategoryDialog({ category, data, userId, vehicleId, onClose, onSaved, o
           )}
           <TextField label="Name" placeholder={type === 'repair' ? 'e.g. Strut replacement' : 'e.g. Coolant flush'} value={name} onChange={e => setName(e.target.value)}
             helper={renamed ? 'Renaming also updates your past records.' : undefined} />
-          {type === 'maintenance' && (
+          {type === 'maintenance' && !tireFit && (
             <Segmented className="w-full" value={subType} onChange={setSubType} label="Service or check"
               options={[{ value: 'service', label: 'Service' }, { value: 'check', label: 'Check' }]} />
           )}
-          <div className="grid grid-cols-2 gap-3">
-            <TextField label="Every" suffix="mi" type="number" inputMode="numeric" value={miles} onChange={e => setMiles(e.target.value)} />
-            <TextField label="or every" suffix="days" type="number" inputMode="numeric" value={days} onChange={e => setDays(e.target.value)} />
-          </div>
+          {tireFit ? (
+            <p className="type-body text-on-surface-variant">Enter with Tire details</p>
+          ) : (
+            <div className="grid grid-cols-2 gap-3">
+              <TextField label="Every" suffix="mi" type="number" inputMode="numeric" value={miles} onChange={e => setMiles(e.target.value)} />
+              <TextField label="or every" suffix="days" type="number" inputMode="numeric" value={days} onChange={e => setDays(e.target.value)} />
+            </div>
+          )}
           <SelectField label="Part of the car" value={shownZone} onChange={e => setZone(e.target.value)}
             helper={`${zoneById(shownZone).hint}${!zone && name.trim() ? ' · suggested from the name' : ''}`}>
             {ZONES.map(z => <option key={z.id} value={z.id}>{z.label}</option>)}
           </SelectField>
-          <label className="flex items-start gap-3 cursor-pointer">
-            <input type="checkbox" checked={tires} onChange={e => setTires(e.target.checked)} className="mt-1 w-[18px] h-[18px] accent-[var(--md-primary)]" />
-            <span>
-              <span className="block type-body-lg text-on-surface">This one replaces tires</span>
-              <span className="block type-body text-on-surface-variant">Logging it asks which corners were fitted, so tire life can be tracked.</span>
-            </span>
-          </label>
           {category && (
             <div className="flex flex-col gap-1">
               <p className="type-title-sm text-on-surface-variant">Products used for this</p>

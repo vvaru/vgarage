@@ -3,6 +3,7 @@
 import { useAuth } from '@/components/auth/AuthProvider'
 import PageHeader, { Page } from '@/components/shell/PageHeader'
 import { supabase } from '@/lib/supabase'
+import { clearCache } from '@/lib/cache'
 import { Avatar, Card, Icon, ListItem, type IconName } from '@/components/ui/md'
 
 // Everything set up once lives here, with names instead of bare icons.
@@ -17,6 +18,7 @@ export default function MorePage() {
   const { isAdmin, user } = useAuth()
   async function signOut() {
     await supabase.auth.signOut()
+    clearCache() // cached car data stays on this device otherwise
     window.location.replace('/login')
   }
   return (

@@ -48,53 +48,6 @@ export function joinTypeNames(names: (string | null | undefined)[], max = 3): st
   return extra > 0 ? `${body} +${extra} more` : body
 }
 
-// The verbs a service category wraps around the thing it acts on.
-const SERVICE_VERBS = /\b(change|changes|replacement|replace|service|servicing|flush|rotation|rotate|inspection|inspect|check|top[-\s]?up|refill|swap)\b/gi
-
-/** "Transmission Fluid Change" → "Transmission Fluid" */
-export function typeFromCategory(categoryName: string): string {
-  return categoryName.replace(SERVICE_VERBS, ' ').replace(/\s+/g, ' ').replace(/^[\s&-]+|[\s&-]+$/g, '').trim()
-}
-
-// Fallbacks when a product carries no category to learn from.
-const NAME_HINTS: [RegExp, string][] = [
-  [/\b(atf|transmission)\b/i, 'Transmission Fluid'],
-  [/\b(engine ?oil|motor ?oil|\d+w-?\d+)\b/i, 'Engine Oil'],
-  [/\boil ?filter\b/i, 'Oil Filter'],
-  [/\bcabin\b/i, 'Cabin Air Filter'],
-  [/\bair ?filter\b/i, 'Air Filter'],
-  [/\b(coolant|antifreeze)\b/i, 'Coolant'],
-  [/\bbrake ?fluid\b/i, 'Brake Fluid'],
-  [/\bbrake ?pads?\b/i, 'Brake Pads'],
-  [/\b(wiper|blades?)\b/i, 'Wiper Blades'],
-  [/\bspark ?plugs?\b/i, 'Spark Plugs'],
-  [/\btires?\b/i, 'Tires'],
-  [/\bbatter(y|ies)\b/i, 'Battery'],
-  [/\bdiff(erential)? ?(fluid|oil)\b/i, 'Differential Fluid'],
-]
-
-export interface TypeGuess {
-  name: string | null
-  /** Where it came from — a category the user tagged is far stronger than a name match. */
-  from: 'category' | 'name' | null
-}
-
-/**
- * Best guess at a product's type. A category the user already tagged is the
- * strongest signal; the product name is a weaker fallback; otherwise nothing,
- * which the catalogue surfaces rather than inventing an answer.
- */
-export function guessProductType(name: string, categoryNames: string[] = []): TypeGuess {
-  for (const cat of categoryNames) {
-    const derived = typeFromCategory(cat)
-    if (derived && words(derived).length > 0) return { name: derived, from: 'category' }
-  }
-  for (const [re, type] of NAME_HINTS) {
-    if (re.test(name)) return { name: type, from: 'name' }
-  }
-  return { name: null, from: null }
-}
-
 /** Case-insensitive lookup so guessing doesn't create near-duplicate types. */
 export function findType(types: ProductType[], name: string): ProductType | undefined {
   const key = name.trim().toLowerCase()

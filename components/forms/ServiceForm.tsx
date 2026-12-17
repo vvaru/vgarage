@@ -12,7 +12,7 @@ import { checkOdometer, odometerProblem } from '@/lib/odometer'
 import { useOdometerPoints } from '@/lib/useOdometerPoints'
 import { planDraw, type LotBalance } from '@/lib/inventory'
 import { fmtQty, guessUnit, UNIT_GROUPS } from '@/lib/units'
-import { TIRE_POSITIONS, applyRotation, planFitting, rotationOptions, storedSets, type TirePosition } from '@/lib/tires'
+import { TIRE_POSITIONS, applyRotation, isTireName, planFitting, rotationOptions, storedSets, type TirePosition } from '@/lib/tires'
 import { NEW_TIRE_MODEL, emptyRotationDraft, emptyTireDraft, type RotationDraft, type TireDraft } from '@/lib/recordDraft'
 import { receiptPath, uploadReceiptFile } from '@/lib/upload'
 import {
@@ -374,7 +374,7 @@ export default function ServiceForm({ logId, productId, categoryId, onClose, onS
     if (td.source === 'new' && newModel) {
       productIdNow = key('tire:product')
       const { data: types } = await read(supabase.from('product_types').select('id,name').eq('user_id', user.id))
-      let typeId = ((types ?? []) as { id: string; name: string }[]).find(t => /^\s*(tires?|tyres?)\s*$/i.test(t.name))?.id ?? null
+      let typeId = ((types ?? []) as { id: string; name: string }[]).find(t => isTireName(t.name))?.id ?? null
       if (!typeId) {
         typeId = key('tire:type')
         await w(supabase.from('product_types').upsert({ id: typeId, user_id: user.id, name: 'Tires' }))

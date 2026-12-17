@@ -1,6 +1,7 @@
 'use client'
 
 import { useEffect, useMemo, useRef, useState } from 'react'
+import { isTireName } from '@/lib/tires'
 import { supabase, ensureFreshSession } from '@/lib/supabase'
 import { withRetry, write } from '@/lib/recover'
 import { useAuth } from '@/components/auth/AuthProvider'
@@ -64,7 +65,7 @@ export default function ProductForm({ productId, onClose, onSaved }: { productId
   const effUnit = unit || guessUnit(name)
   const unitChanged = Boolean(original && (original.unit ?? 'each') !== effUnit)
   // Typed or named as a tire, or already used as one (e.g. "CrossClimate2" fitted in a tire job).
-  const isTire = /\b(tires?|tyres?)\b/i.test(typeName) || /\b(tires?|tyres?)\b/i.test(name) || Boolean(productId && ctx?.tireProducts.some(t => t.id === productId))
+  const isTire = isTireName(typeName) || isTireName(name) || Boolean(productId && ctx?.tireProducts.some(t => t.id === productId))
   const hasHistory = Boolean(stock && (stock.lots.length > 0 || stock.allocations.length > 0))
   const valid = name.trim() && (!unitChanged || parseFloat(factor) > 0)
   const categories = useMemo(() => (ctx?.categories ?? []).filter(c => c.is_visible !== false), [ctx])

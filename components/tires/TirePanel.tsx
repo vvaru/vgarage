@@ -14,10 +14,9 @@ import {
  * shelf and swap onto the car, so it belongs with the rest of the inventory.
  */
 export default function TirePanel({
-  lives, currentOdometer, productName, trackPositions = true, onRotate, onResumeTracking,
+  lives, productName, trackPositions = true, onRotate, onResumeTracking,
 }: {
   lives: TireLife[]
-  currentOdometer: number
   productName: (id: string) => string
   /** false = mileage still counts, but corners aren't shown or asked for. */
   trackPositions?: boolean

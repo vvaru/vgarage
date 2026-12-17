@@ -15,6 +15,7 @@ import { fmtQty } from '@/lib/units'
 import { receiptTitle } from '@/lib/receipts'
 import type { ProductStock } from '@/lib/inventory'
 import TirePanel from '@/components/tires/TirePanel'
+import { isTireName } from '@/lib/tires'
 import { ensureTireCategory } from '@/lib/categories'
 import { saveMessage } from '@/lib/recover'
 import { type IconName } from '@/components/ui/Icon'
@@ -31,7 +32,7 @@ const day = (d: string | null, f = 'MMM d, yyyy') => (d ? format(parseISO(d), f)
 
 // A product's icon follows what it is.
 function iconFor(label: string): IconName {
-  if (/tire|tyre/i.test(label)) return 'tire_repair'
+  if (isTireName(label)) return 'tire_repair'
   if (/oil|fluid|coolant|antifreeze|\b\d+W-?\d+\b/i.test(label)) return 'oil_barrel'
   if (/washer|water/i.test(label)) return 'water_drop'
   if (/filter|air/i.test(label)) return 'air'
@@ -142,7 +143,7 @@ export default function StockPage() {
       {tab === 'tires' ? (
         <div className="grid grid-cols-1 lg:grid-cols-[minmax(0,1fr)_320px] gap-6 items-start">
           <Card variant="outlined" className="p-4 sm:p-6">
-            <TirePanel lives={g.tireLives} currentOdometer={vehicle.odometer}
+            <TirePanel lives={g.tireLives}
               productName={id => { const p = g.products.find(x => x.id === id); return p ? [p.brand, p.name].filter(Boolean).join(' ') : 'Tire' }}
               trackPositions={vehicle.track_tire_positions !== false}
               onRotate={() => tireJob('rotate')}

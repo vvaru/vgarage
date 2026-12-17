@@ -432,6 +432,9 @@ export function planFitting(
   return { mounts, offs }
 }
 
+/** "Tires", "tire", "Tyres": the one test for whether a name or type means tires. */
+export const isTireName = (s: string | null | undefined): boolean => /\b(tires?|tyres?)\b/i.test(s ?? '')
+
 /**
  * Products a fitting can install: anything typed as tires, with a name match as
  * a fallback for products created before types existed.
@@ -440,8 +443,8 @@ export function tireProductChoices(
   products: { id: string; name: string; brand: string | null; product_type_id?: string | null }[],
   types: { id: string; name: string }[],
 ): { id: string; name: string }[] {
-  const tireTypes = new Set(types.filter(t => /\b(tires?|tyres?)\b/i.test(t.name)).map(t => t.id))
+  const tireTypes = new Set(types.filter(t => isTireName(t.name)).map(t => t.id))
   return products
-    .filter(p => (p.product_type_id && tireTypes.has(p.product_type_id)) || /\b(tires?|tyres?)\b/i.test(p.name))
+    .filter(p => (p.product_type_id && tireTypes.has(p.product_type_id)) || isTireName(p.name))
     .map(p => ({ id: p.id, name: [p.brand, p.name].filter(Boolean).join(' ') }))
 }

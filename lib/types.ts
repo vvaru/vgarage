@@ -24,7 +24,8 @@ export interface ServiceCategory {
   interval_days: number | null
   global_category_id?: string | null
   is_visible?: boolean
-  tracks_tires?: boolean   // logging this category asks which tires were fitted
+  tracks_tires?: boolean   // built-in tire job: logging it asks which tires were fitted; due from tire life
+  rotates_tires?: boolean  // built-in tire job: logging it asks how the tires moved
   component?: string | null // major component of the car, see lib/carZones.ts
   created_at: string
 }
@@ -43,6 +44,9 @@ export interface GlobalCategory {
   category_type: 'maintenance' | 'repair'
   interval_miles: number | null
   interval_days: number | null
+  sub_type?: 'service' | 'check' | null
+  tracks_tires?: boolean
+  rotates_tires?: boolean
   is_active: boolean
   created_by: string | null
   created_at: string
@@ -116,6 +120,8 @@ export interface Product {
   unit?: string            // inventory unit (gal, qt, each…); added with the inventory feature
   product_type_id?: string | null   // what it IS, e.g. "Transmission Fluid"
   tire_directional?: boolean | null // tires only: true / false / null = never said
+  tire_life_miles?: number | null   // tires only: expected tread life (the treadwear warranty)
+  archived_at?: string | null       // hidden from lists and pickers, history kept
   created_at: string
 }
 
@@ -175,41 +181,3 @@ export interface ServiceProductUsage {
   created_at: string
 }
 
-export interface ServiceReminder {
-  id: string
-  user_id: string
-  vehicle_id: string
-  service_type: string
-  last_done_odometer: number | null
-  interval_miles: number | null
-  interval_days: number | null
-  next_due_odometer: number | null
-  next_due_date: string | null
-  created_at: string
-}
-
-export const SERVICE_TYPES = [
-  'Oil Change',
-  'CVT Fluid',
-  'Spark Plugs',
-  'Tire Rotation',
-  'Brake Inspection',
-  'Air Filter',
-  'Cabin Filter',
-  'Coolant',
-  'Wiper Blades',
-  'Detailing',
-  'Custom',
-] as const
-
-export type ServiceType = (typeof SERVICE_TYPES)[number]
-
-export const DEFAULT_MAINTENANCE_CATEGORIES = [
-  { name: 'Oil Change',        interval_miles: 5000,  interval_days: 180  },
-  { name: 'CVT Fluid',         interval_miles: 30000, interval_days: 1095 },
-  { name: 'Spark Plugs',       interval_miles: 60000, interval_days: 2190 },
-  { name: 'Tire Rotation',     interval_miles: 5000,  interval_days: 180  },
-  { name: 'Brake Inspection',  interval_miles: 20000, interval_days: 730  },
-  { name: 'Air Filter',        interval_miles: 20000, interval_days: 730  },
-  { name: 'Cabin Filter',      interval_miles: 15000, interval_days: 540  },
-]

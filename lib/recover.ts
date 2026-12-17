@@ -135,19 +135,3 @@ export function saveMessage(e: unknown): string {
   }
   return `Couldn’t save${raw ? ` (${raw})` : ''}. Nothing was lost — try again.`
 }
-
-/**
- * Poke the server once before a batch save, so a dead socket is spent on a
- * request that costs nothing instead of on the first of twenty writes.
- * Bounded just above the fetch abort: by the time it gives up, the browser has
- * discarded the dead socket and the writes land on a fresh one. A false return
- * is not a reason to skip the save — it's a reason the save's own retries exist.
- */
-export async function warmUp(probe: () => PromiseLike<{ error: unknown }>): Promise<boolean> {
-  try {
-    const { error } = await withTimeout(probe(), 21_000)
-    return !error
-  } catch {
-    return false
-  }
-}

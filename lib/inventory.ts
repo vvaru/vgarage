@@ -208,15 +208,6 @@ export function computeStock(
   return out
 }
 
-// Per-lot balances keyed by receipt_item id, for the receipts list.
-export function lotBalancesByItem(stock: Map<string, ProductStock>): Map<string, LotBalance> {
-  const out = new Map<string, LotBalance>()
-  for (const s of stock.values()) {
-    for (const b of s.lots) if (b.lot.kind === 'receipt') out.set(b.lot.id, b)
-  }
-  return out
-}
-
 // Oldest lot with stock left — what a "Use this" action should draw from first.
 export function nextLot(stock: ProductStock): LotBalance | null {
   return stock.lots.find(b => b.remaining > 0) ?? null
